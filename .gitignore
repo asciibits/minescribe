@@ -1,0 +1,6 @@
+/target
+/pkg
+/crates/*/pkg
+.DS_Store
+*.swp
+*~

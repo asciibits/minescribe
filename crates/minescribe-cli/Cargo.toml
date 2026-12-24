@@ -1,0 +1,17 @@
+[package]
+name = "minescribe-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Command-line utility for transcribing Minesweeper board images to ASCII."
+
+[[bin]]
+name = "minescribe"
+path = "src/main.rs"
+
+[dependencies]
+clap.workspace = true
+minescribe-core.workspace = true
+
+[lints]
+workspace = true

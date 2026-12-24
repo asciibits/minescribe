@@ -1,0 +1,19 @@
+[package]
+name = "minescribe-wasm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "WebAssembly bindings for MineScribe."
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+minescribe-core.workspace = true
+wasm-bindgen.workspace = true
+
+[dev-dependencies]
+wasm-bindgen-test.workspace = true
+
+[lints]
+workspace = true

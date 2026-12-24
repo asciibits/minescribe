@@ -1,0 +1,31 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/minescribe-core",
+    "crates/minescribe-cli",
+    "crates/minescribe-wasm",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+
+[workspace.dependencies]
+minescribe-core = { path = "crates/minescribe-core" }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+thiserror = "2"
+clap = { version = "4", features = ["derive"] }
+wasm-bindgen = "0.2"
+wasm-bindgen-test = "0.3"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = "warn"
+
+[profile.release]
+# Optimize for smaller WASM bundles without sacrificing too much speed.
+opt-level = "s"
+lto = true

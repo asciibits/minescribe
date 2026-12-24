@@ -1,0 +1,13 @@
+[package]
+name = "minescribe-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Core image-to-ASCII Minesweeper board detection and transcription library."
+
+[dependencies]
+image.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true
