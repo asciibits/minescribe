@@ -56,6 +56,64 @@ pub fn version() -> String {
     env!("CARGO_PKG_VERSION").to_owned()
 }
 
+/// Lightweight result returned by [`probe_image_bytes`] without full cell classification.
+#[wasm_bindgen]
+pub struct ProbeResult {
+    found: bool,
+    width: usize,
+    height: usize,
+    style: Option<String>,
+    mine_count: Option<i32>,
+}
+
+#[wasm_bindgen]
+impl ProbeResult {
+    #[wasm_bindgen(getter)]
+    pub fn found(&self) -> bool {
+        self.found
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn width(&self) -> usize {
+        self.width
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn height(&self) -> usize {
+        self.height
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn style(&self) -> Option<String> {
+        self.style.clone()
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn mine_count(&self) -> Option<i32> {
+        self.mine_count
+    }
+}
+
+/// Quickly checks whether raw image bytes appear to contain a Minesweeper board
+/// (grid localization, style detection, and mine count only — skips cell classification).
+#[wasm_bindgen]
+pub fn probe_image_bytes(bytes: &[u8]) -> Result<ProbeResult, JsValue> {
+    let image = minescribe_core::image::load_from_memory(bytes)
+        .map_err(|err| JsValue::from_str(&err.to_string()))?;
+    let debug = minescribe_core::detect::analyze_image(&image);
+    let (found, width, height) = match debug.grid {
+        Some(grid) => (true, grid.cols, grid.rows),
+        None => (false, 0, 0),
+    };
+    Ok(ProbeResult {
+        found,
+        width,
+        height,
+        style: debug.style.map(|s| s.to_string()),
+        mine_count: debug.mine_count,
+    })
+}
+
 /// Decodes raw image bytes (PNG, JPEG, or WebP) and returns structured board metadata
 /// including dimensions, detected style, optional mine count, ASCII output, and flat cells.
 #[wasm_bindgen]

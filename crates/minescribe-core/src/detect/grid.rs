@@ -181,10 +181,13 @@ fn find_candidate_periods(col_energy: &[f64], row_energy: &[f64]) -> Vec<usize> 
 }
 
 fn max_near(profile: &[f64], center: f64, radius: isize) -> (usize, f64) {
+    if profile.is_empty() {
+        return (0, 0.0);
+    }
     let c = center.round() as isize;
-    let n = profile.len() as isize;
-    let lo = (c - radius).max(0) as usize;
-    let hi = (c + radius).min(n - 1) as usize;
+    let max_idx = (profile.len() - 1) as isize;
+    let lo = (c - radius).clamp(0, max_idx) as usize;
+    let hi = (c + radius).clamp(lo as isize, max_idx) as usize;
     let mut best_i = lo;
     let mut best_v = -1.0f64;
     for (i, &v) in profile[lo..=hi].iter().enumerate() {
@@ -321,7 +324,7 @@ fn fit_axis(profile: &[f64], period: f64) -> Option<(f64, f64, usize, f64)> {
             break;
         }
     }
-    while origin + (end_k + 1) as f64 * step < n as f64 {
+    while origin + (end_k + 1) as f64 * step < n as f64 + radius as f64 {
         let (_, v) = max_near(profile, origin + (end_k + 1) as f64 * step, radius);
         if v >= threshold {
             end_k += 1;
@@ -335,25 +338,16 @@ fn fit_axis(profile: &[f64], period: f64) -> Option<(f64, f64, usize, f64)> {
     let mut f_sum_p = 0.0f64;
     let mut f_sum_ii = 0.0f64;
     let mut f_sum_ip = 0.0f64;
-    let mut line_energies = Vec::new();
-    let mut mid_energies = Vec::new();
 
     let count = (end_k - start_k + 1) as usize;
     for j in 0..count {
         let expected = origin + (start_k + j as isize) as f64 * step;
-        let (pos, val) = max_near(profile, expected, radius);
+        let (pos, _) = max_near(profile, expected, radius);
         let i = j as f64;
         f_sum_i += i;
         f_sum_p += pos as f64;
         f_sum_ii += i * i;
         f_sum_ip += i * pos as f64;
-        line_energies.push(val);
-
-        if j + 1 < count {
-            let mid = expected + step * 0.5;
-            let mid_i = mid.round().clamp(0.0, (n - 1) as f64) as usize;
-            mid_energies.push(profile[mid_i]);
-        }
     }
 
     let f_denom = count as f64 * f_sum_ii - f_sum_i * f_sum_i;
@@ -363,9 +357,30 @@ fn fit_axis(profile: &[f64], period: f64) -> Option<(f64, f64, usize, f64)> {
     let final_step = (count as f64 * f_sum_ip - f_sum_i * f_sum_p) / f_denom;
     let final_origin = (f_sum_p - final_step * f_sum_i) / count as f64;
 
-    let med_line = median(&mut line_energies);
+    // Measure contrast tightly around the fitted straight lines using the 25th percentile
+    // of line energies so neither a drifted wrong period (misses lines) nor a sub-harmonic
+    // (hits weak digit edges on odd steps) can match a true periodic grid.
+    let measure_radius = (final_step * 0.05).round().clamp(1.0, 3.0) as isize;
+    let mut line_energies = Vec::with_capacity(count);
+    let mut mid_energies = Vec::with_capacity(count.saturating_sub(1) * 3);
+    for j in 0..count {
+        let fitted = final_origin + j as f64 * final_step;
+        let (_, val) = max_near(profile, fitted, measure_radius);
+        line_energies.push(val);
+
+        if j + 1 < count {
+            for frac in [0.25, 0.50, 0.75] {
+                let sample = fitted + final_step * frac;
+                let si = sample.round().clamp(0.0, (n - 1) as f64) as usize;
+                mid_energies.push(profile[si]);
+            }
+        }
+    }
+
+    line_energies.sort_by(f64::total_cmp);
+    let p25_line = line_energies[line_energies.len() / 4];
     let med_mid = median(&mut mid_energies).max(1.0);
-    let contrast = med_line / med_mid;
+    let contrast = p25_line / med_mid;
 
     Some((final_origin, final_step, count - 1, contrast))
 }
@@ -519,8 +534,14 @@ pub fn find_grid_by_edges(rgb: &RgbImage) -> Option<Grid> {
                 {
                     let aspect = (nw / nh).max(nh / nw);
                     let new_contrast = cx.min(cy);
+                    let old_area = (best_grid.cols as f64 * best_grid.cell_w)
+                        * (best_grid.rows as f64 * best_grid.cell_h);
+                    let new_area = (ncols as f64 * nw) * (nrows as f64 * nh);
+                    // Real harmonic subdivisions preserve the full board area; reject fake
+                    // subdivisions driven by digit strokes inside a small interior patch.
                     let contrast_ok = new_contrast >= 2.2;
-                    if aspect <= 1.15 && ncols >= 6 && nrows >= 6 && contrast_ok {
+                    let area_ok = new_area >= old_area * 0.75;
+                    if aspect <= 1.15 && ncols >= 6 && nrows >= 6 && contrast_ok && area_ok {
                         best_grid = Grid {
                             x0: nx0,
                             y0: ny0,
@@ -564,9 +585,10 @@ fn subdivision_ratio(profile: &[f64], origin: f64, step: f64, count: usize, div:
         }
     }
 
+    sub_vals.sort_by(f64::total_cmp);
     let med_main = median(&mut main_vals).max(1e-6);
-    let med_sub = median(&mut sub_vals);
-    med_sub / med_main
+    let p25_sub = sub_vals[sub_vals.len() / 4];
+    p25_sub / med_main
 }
 
 #[cfg(test)]
@@ -652,5 +674,13 @@ mod tests {
 
         let tiny = RgbImage::from_pixel(10, 10, Rgb([0, 0, 0]));
         assert!(find_grid_by_edges(&tiny).is_none());
+    }
+
+    #[test]
+    fn max_near_clamps_out_of_bounds_center() {
+        let profile = [1.0, 5.0, 2.0, 4.0];
+        assert_eq!(max_near(&profile, 100.0, 5), (3, 4.0));
+        assert_eq!(max_near(&profile, -100.0, 5), (0, 1.0));
+        assert_eq!(max_near(&[], 0.0, 2), (0, 0.0));
     }
 }

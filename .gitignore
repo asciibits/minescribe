@@ -1,6 +1,7 @@
 /target
 /pkg
 /crates/*/pkg
+/extension/pkg
 .DS_Store
 *.swp
 *~

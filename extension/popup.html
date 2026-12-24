@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>MineScribe</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <header>
+      <h1>MineScribe</h1>
+      <span id="status-badge" class="badge badge-none">Checking…</span>
+    </header>
+
+    <p id="status-detail" class="detail">Scanning active tab…</p>
+
+    <div class="actions">
+      <button id="parse-btn" class="primary">Parse Current Tab</button>
+    </div>
+
+    <div class="options">
+      <label><input type="checkbox" id="opt-spaced" /> Spaced</label>
+      <label><input type="checkbox" id="opt-bordered" /> Bordered</label>
+    </div>
+
+    <div id="dropzone" class="dropzone" tabindex="0">
+      Drop or paste (Ctrl+V) an image here
+    </div>
+
+    <p id="error-box" class="error" hidden></p>
+
+    <section id="result-section" hidden>
+      <div class="meta">
+        <span id="meta-dims"></span>
+        <span id="meta-style"></span>
+        <span id="meta-mines"></span>
+      </div>
+      <pre id="ascii-output"></pre>
+      <div class="actions">
+        <button id="copy-btn">Copy ASCII</button>
+        <button id="download-btn">Download .txt</button>
+      </div>
+    </section>
+
+    <script type="module" src="popup.js"></script>
+  </body>
+</html>

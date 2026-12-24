@@ -7,6 +7,7 @@ MineScribe detects Minesweeper boards in images and exports them as ASCII. It is
 - `crates/minescribe-core` — Pure Rust image decoding, board model, detection pipeline (stub), and ASCII renderer.
 - `crates/minescribe-cli` — `minescribe` binary for running MineScribe on local image files.
 - `crates/minescribe-wasm` — `wasm-bindgen` bindings (`cdylib` + `rlib`) for browser/JS usage via `wasm-pack`.
+- `extension/` — Manifest V3 browser extension that detects Minesweeper boards (DOM/HTML grids, known sites, canvas/image candidates) and parses them with `minescribe-wasm`.
 
 ## Toolchain
 
@@ -30,6 +31,7 @@ make lint        # Run clippy (native and wasm32) with warnings as errors
 make fmt         # Format all crates with rustfmt
 make fmt-check   # Verify formatting without modifying files
 make build-wasm  # Build crates/minescribe-wasm/pkg with wasm-pack
+make build-ext   # Build WASM and copy it into extension/pkg
 ```
 
 Running the CLI on a local image:

@@ -1,0 +1,160 @@
+:root {
+  color-scheme: dark light;
+  font-family: system-ui, -apple-system, sans-serif;
+  font-size: 13px;
+}
+
+body {
+  width: 380px;
+  margin: 0;
+  padding: 12px;
+  background: #14181c;
+  color: #e6edf3;
+}
+
+header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 6px;
+}
+
+h1 {
+  font-size: 15px;
+  margin: 0;
+  font-weight: 600;
+}
+
+.badge {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+}
+
+.badge-detected {
+  background: #14532d;
+  color: #86efac;
+}
+
+.badge-candidate {
+  background: #78350f;
+  color: #fcd34d;
+}
+
+.badge-none {
+  background: #272e35;
+  color: #9ba6b2;
+}
+
+.detail {
+  margin: 0 0 10px;
+  color: #9ba6b2;
+  font-size: 12px;
+}
+
+.actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+button {
+  flex: 1;
+  padding: 7px 10px;
+  border-radius: 6px;
+  border: 1px solid #303942;
+  background: #212830;
+  color: #e6edf3;
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+button:hover:not(:disabled) {
+  background: #2c353f;
+}
+
+button:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
+button.primary {
+  background: #166534;
+  border-color: #15803d;
+  color: #fff;
+}
+
+button.primary:hover:not(:disabled) {
+  background: #15803d;
+}
+
+.options {
+  display: flex;
+  gap: 14px;
+  margin: 10px 0 8px;
+  font-size: 12px;
+  color: #c9d1d9;
+}
+
+.options label {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+}
+
+.dropzone {
+  border: 1px dashed #3d4852;
+  border-radius: 6px;
+  padding: 8px;
+  text-align: center;
+  color: #8b949e;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.dropzone.dragover {
+  border-color: #4ade80;
+  color: #86efac;
+  background: #11261a;
+}
+
+.error {
+  margin: 8px 0 0;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: #450a0a;
+  color: #fca5a5;
+  font-size: 12px;
+}
+
+.meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 10px 0 6px;
+  font-size: 11px;
+  color: #9ba6b2;
+}
+
+.meta span {
+  background: #1e242b;
+  border: 1px solid #303942;
+  border-radius: 4px;
+  padding: 2px 6px;
+}
+
+pre {
+  margin: 0;
+  padding: 8px;
+  border-radius: 6px;
+  background: #0d1117;
+  border: 1px solid #303942;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  line-height: 1.25;
+  overflow: auto;
+  max-height: 280px;
+}

@@ -1,5 +1,6 @@
 pub mod classify;
 pub mod clean_one;
+pub mod glyph;
 pub mod grid;
 pub mod mine_count;
 pub mod style;

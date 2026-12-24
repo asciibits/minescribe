@@ -1,4 +1,4 @@
-.PHONY: check check-wasm build build-wasm test lint fmt fmt-check clean
+.PHONY: check check-wasm build build-wasm build-ext test lint fmt fmt-check clean
 
 check:
 	cargo check --workspace --all-targets
@@ -11,6 +11,11 @@ build:
 
 build-wasm:
 	wasm-pack build crates/minescribe-wasm --target web --out-dir pkg
+
+build-ext: build-wasm
+	rm -rf extension/pkg
+	cp -r crates/minescribe-wasm/pkg extension/pkg
+	rm -f extension/pkg/.gitignore
 
 test:
 	cargo test --workspace
@@ -27,4 +32,4 @@ fmt-check:
 
 clean:
 	cargo clean
-	rm -rf pkg crates/minescribe-wasm/pkg
+	rm -rf pkg crates/minescribe-wasm/pkg extension/pkg

@@ -535,10 +535,13 @@ pub fn find_clean_one_grid(rgb: &RgbImage) -> Option<Grid> {
 }
 
 /// Resamples a digit bounding box into a normalized `8x12` binary grid (`[f32; 96]`).
-fn sample_glyph_8x12(rgb: &RgbImage, comp: &Component, thresh: f64) -> [f32; 96] {
-    const TW: usize = 8;
-    const TH: usize = 12;
-    let mut out = [0.0f32; TW * TH];
+fn sample_glyph_8x12(
+    rgb: &RgbImage,
+    comp: &Component,
+    thresh: f64,
+) -> [f32; crate::detect::glyph::T_LEN] {
+    use crate::detect::glyph::{T_LEN, TH, TW};
+    let mut out = [0.0f32; T_LEN];
     let cw = comp.w() as f64;
     let ch = comp.h() as f64;
 
@@ -569,145 +572,17 @@ fn sample_glyph_8x12(rgb: &RgbImage, comp: &Component, thresh: f64) -> [f32; 96]
     out
 }
 
-/// Renders an `8x12` template string (`'#'` = 1.0, `'.'` = 0.0) into `[f32; 96]`.
-const fn parse_template(rows: [&str; 12]) -> [f32; 96] {
-    let mut out = [0.0f32; 96];
-    let mut r = 0;
-    while r < 12 {
-        let bytes = rows[r].as_bytes();
-        let mut c = 0;
-        while c < 8 {
-            out[r * 8 + c] = if bytes[c] == b'#' { 1.0 } else { 0.0 };
-            c += 1;
-        }
-        r += 1;
-    }
-    out
-}
-
-// Clean sans-serif digit prototypes for *Minesweeper - The Clean One*.
-const TEMPLATES: [(u8, [f32; 96]); 8] = [
-    (
-        1,
-        parse_template([
-            "....####", ".#######", "#####.##", "#....###", ".....###", ".....###", ".....###",
-            ".....###", ".....###", ".....###", ".....###", ".....###",
-        ]),
-    ),
-    (
-        2,
-        parse_template([
-            ".######.", "########", "##....##", "......##", ".....###", "....###.", "...###..",
-            "..###...", ".###....", "###.....", "########", "########",
-        ]),
-    ),
-    (
-        3,
-        parse_template([
-            ".######.", "########", "##....##", "......##", ".....###", "..#####.", "..#####.",
-            "......##", "......##", "##....##", "########", ".######.",
-        ]),
-    ),
-    (
-        4,
-        parse_template([
-            ".....##.", "....###.", "...####.", "..#####.", ".###.##.", "###..##.", "##...##.",
-            "########", "########", ".....##.", ".....##.", ".....##.",
-        ]),
-    ),
-    (
-        5,
-        parse_template([
-            "#######.", "#######.", "##......", "##......", "######..", "#######.", ".....###",
-            "......##", "......##", "##...###", "#######.", ".#####..",
-        ]),
-    ),
-    (
-        6,
-        parse_template([
-            "..#####.", ".######.", "###.....", "##......", "##.###..", "#######.", "###..###",
-            "##....##", "##....##", "###..###", ".######.", "..####..",
-        ]),
-    ),
-    (
-        7,
-        parse_template([
-            "########", "########", "......##", ".....##.", ".....##.", "....##..", "....##..",
-            "...##...", "...##...", "..##....", "..##....", "..##....",
-        ]),
-    ),
-    (
-        8,
-        parse_template([
-            ".######.", "########", "##....##", "##....##", ".######.", ".######.", "##....##",
-            "##....##", "##....##", "##....##", "########", ".######.",
-        ]),
-    ),
-];
-
 fn classify_glyph(rgb: &RgbImage, comp: &Component, thresh: f64) -> Cell {
     let aspect = comp.h() as f64 / comp.w() as f64;
-    if aspect >= 2.2 {
-        return Cell::Number(1);
-    }
-
     let sample = sample_glyph_8x12(rgb, comp, thresh);
-    let mut best_digit = 0u8;
-    let mut best_score = f32::NEG_INFINITY;
-
-    let s_mean: f32 = sample.iter().sum::<f32>() / 96.0;
-    let s_norm: f32 = sample
-        .iter()
-        .map(|&v| (v - s_mean) * (v - s_mean))
-        .sum::<f32>()
-        .sqrt();
-    if s_norm < 1e-4 {
-        return Cell::Unknown;
+    match crate::detect::glyph::match_templates(
+        &sample,
+        aspect,
+        &crate::detect::glyph::SANS_TEMPLATES,
+    ) {
+        Some((cell, score, _)) if score >= 0.35 => cell,
+        _ => Cell::Unknown,
     }
-
-    for &(digit, ref tmpl) in &TEMPLATES {
-        let t_mean: f32 = tmpl.iter().sum::<f32>() / 96.0;
-        let mut dot = 0.0f32;
-        let mut t_norm_sq = 0.0f32;
-        for i in 0..96 {
-            let ds = sample[i] - s_mean;
-            let dt = tmpl[i] - t_mean;
-            dot += ds * dt;
-            t_norm_sq += dt * dt;
-        }
-        let ncc = dot / (s_norm * t_norm_sq.sqrt().max(1e-4));
-        if ncc > best_score {
-            best_score = ncc;
-            best_digit = digit;
-        }
-    }
-
-    if best_score < 0.35 || !(1..=8).contains(&best_digit) {
-        return Cell::Unknown;
-    }
-
-    // Disambiguate `3` vs `5` using the upper-left vs upper-right vertical stroke.
-    // A `5` has a strong stroke on the upper-left; a `3` is open on the upper-left
-    // and has its stroke on the upper-right.
-    if best_digit == 3 || best_digit == 5 {
-        let mut ul = 0.0f32;
-        let mut ur = 0.0f32;
-        for r in 2..5 {
-            for c in 0..2 {
-                ul += sample[r * 8 + c];
-            }
-            for c in 6..8 {
-                ur += sample[r * 8 + c];
-            }
-        }
-        return if ul > ur + 0.3 {
-            Cell::Number(5)
-        } else {
-            Cell::Number(3)
-        };
-    }
-
-    Cell::Number(best_digit)
 }
 
 /// Classifies all cells of a *Minesweeper - The Clean One* board.
@@ -849,7 +724,7 @@ mod tests {
     #[test]
     fn classify_glyph_disambiguates_3_and_5() {
         let render = |digit_idx: usize| -> (RgbImage, Component) {
-            let (_, tmpl) = TEMPLATES[digit_idx];
+            let (_, tmpl) = crate::detect::glyph::SANS_TEMPLATES[digit_idx];
             let scale = 3u32;
             let w = 8 * scale;
             let h = 12 * scale;

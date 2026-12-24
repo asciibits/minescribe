@@ -237,9 +237,11 @@ fn classify_classic_number(fg: [u8; 3], dark_mode: bool) -> Cell {
     }
 
     // Red / Maroon -> 3 (bright) vs 5 (dark).
+    // Note: real dark themes like `minesweeper.online` (`#cc6677` at r=204) and `asciibits`
+    // use yellow/olive for `5`, so `180` cleanly keeps muted coral `3` as `3` while still
+    // catching dark maroon `5` (< 180) if a theme uses it.
     if ri > gi + 35 && ri > bi + 35 {
-        let bright_thresh = if dark_mode { 225 } else { 180 };
-        if ri >= bright_thresh {
+        if ri >= 180 {
             return Cell::Number(3);
         }
         return Cell::Number(5);
@@ -314,6 +316,18 @@ fn classify_classic_cell(
         bg[0] as i32 > bg[1] as i32 + 60 && bg[0] as i32 > bg[2] as i32 + 60 && bg[0] > 140;
     if is_red_bg && frac > 0.12 {
         return Cell::Mine;
+    }
+
+    // Shape-first classification: match the normalized 8x12 foreground glyph against
+    // classic templates before falling back to color rules (handles arbitrary themes,
+    // muted coral `3`, hint-tinted backgrounds, and dark-mode `7`/`8` inversions).
+    // Use the wider 0.10 inset so oversized mobile digits (e.g., `random_2.jpeg`) keep
+    // their top/bottom strokes unclipped.
+    if let Some((shape_cell, score, margin)) =
+        crate::detect::glyph::classify_classic_shape(rgb, bx, by, bw, bh, bg, min_dist)
+        && (score >= 0.72 || (score >= 0.58 && margin >= 0.12))
+    {
+        return shape_cell;
     }
 
     let cell = classify_classic_number(fg_mean, dark_mode);
@@ -396,6 +410,14 @@ fn classify_google_cell(rgb: &RgbImage, grid: &Grid, row: usize, col: usize) -> 
     let (frac, fg_mean, _, _) = foreground_stats(rgb, x, y, w, h, bg, 42.0);
     if frac < 0.025 {
         return Cell::Empty;
+    }
+
+    // Shape-first match against clean sans-serif templates before falling back to color rules.
+    if let Some((shape_cell, score, margin)) =
+        crate::detect::glyph::classify_sans_shape(rgb, x, y, w, h, bg, 42.0)
+        && (score >= 0.72 || (score >= 0.58 && margin >= 0.12))
+    {
+        return shape_cell;
     }
 
     let [fr, fg, fb] = fg_mean;
@@ -510,7 +532,7 @@ fn is_header_or_frame_row(rgb: &RgbImage, grid: &Grid, row: usize, dark_mode: bo
         for py in y..y + h {
             for px in x..x + w {
                 let p = rgb.get_pixel(px, py).0;
-                if luma(p) < 25.0 {
+                if luma(p) < 42.0 {
                     near_black += 1;
                 } else if p[0] > 180 && p[1] < 40 && p[2] < 40 {
                     bright_red += 1;
@@ -518,11 +540,58 @@ fn is_header_or_frame_row(rgb: &RgbImage, grid: &Grid, row: usize, dark_mode: bo
             }
         }
         let total = (w * h) as f64;
-        if near_black as f64 / total > 0.18 && bright_red as f64 / total > 0.18 {
+        if near_black as f64 / total > 0.18 && bright_red as f64 / total > 0.12 {
             seven_seg_cells += 1;
         }
     }
     seven_seg_cells >= 2 || (raised == 0 && seven_seg_cells >= 1)
+}
+
+/// Returns true if the majority of interior column boundaries in `row` show a vertical
+/// grid-line edge (distinguishing real empty revealed rows from header spacer strips).
+fn has_vertical_grid_lines(
+    rgb: &RgbImage,
+    grid: &Grid,
+    row: usize,
+    col_start: usize,
+    col_end: usize,
+) -> bool {
+    if col_end <= col_start + 2 {
+        return true;
+    }
+    let y0 = (grid.row_y(row) + grid.cell_h * 0.25)
+        .round()
+        .clamp(0.0, rgb.height() as f64) as u32;
+    let y1 = (grid.row_y(row + 1) - grid.cell_h * 0.25)
+        .round()
+        .clamp(y0 as f64, rgb.height() as f64) as u32;
+    if y1 <= y0 {
+        return true;
+    }
+    let mut with_edge = 0usize;
+    let mut total = 0usize;
+    for col in (col_start + 1)..col_end {
+        let cx = grid.col_x(col).round() as i32;
+        let x_lo = (cx - 2).max(1) as u32;
+        let x_hi = (cx + 2).min(rgb.width() as i32 - 1) as u32;
+        let mut best_dx = 0.0f64;
+        for x in x_lo..=x_hi {
+            let mut sum = 0.0f64;
+            for y in y0..y1 {
+                let p = rgb.get_pixel(x, y).0;
+                let l = rgb.get_pixel(x - 1, y).0;
+                sum += ((p[0] as i32 - l[0] as i32).abs()
+                    + (p[1] as i32 - l[1] as i32).abs()
+                    + (p[2] as i32 - l[2] as i32).abs()) as f64;
+            }
+            best_dx = best_dx.max(sum / (y1 - y0) as f64);
+        }
+        if best_dx >= 12.0 {
+            with_edge += 1;
+        }
+        total += 1;
+    }
+    total > 0 && with_edge * 2 >= total
 }
 
 /// Checks if a column is actually an outer vertical window frame/bevel rather than board tiles.
@@ -625,8 +694,12 @@ pub fn classify_grid_board(
                         dark_edge += 1;
                     }
                 }
-                if r0 > 0 && raised == 0 && content == 0 && dark_edge == 0 {
-                    // Blank top separator frame strip right beneath header.
+                if r0 > 0
+                    && raised == 0
+                    && ((content == 0 && dark_edge == 0)
+                        || (content <= 3 && !has_vertical_grid_lines(rgb, grid, r0, c0, c1)))
+                {
+                    // Blank or smiley-bottom separator strip right beneath a header.
                     r0 += 1;
                 } else {
                     break;
@@ -766,17 +839,26 @@ mod tests {
             classify_classic_number([254, 118, 135], true),
             Cell::Number(3)
         );
+        // Slightly dimmer coral `3` (e.g., `large_mso_dark.png` `#cc6677`).
+        assert_eq!(
+            classify_classic_number([204, 102, 119], true),
+            Cell::Number(3)
+        );
         assert_eq!(
             classify_classic_number([160, 110, 210], true),
             Cell::Number(4)
         );
         assert_eq!(
-            classify_classic_number([205, 92, 92], true),
+            classify_classic_number([150, 55, 55], true),
             Cell::Number(5)
         );
-        // minesweeper.online dark theme (`skin_hdd`) uses golden-yellow 5, mid-gray 7, bright 8.
+        // minesweeper.online dark theme (`skin_hdd`) uses golden-yellow / olive 5.
         assert_eq!(
             classify_classic_number([225, 185, 50], true),
+            Cell::Number(5)
+        );
+        assert_eq!(
+            classify_classic_number([170, 153, 0], true),
             Cell::Number(5)
         );
         assert_eq!(

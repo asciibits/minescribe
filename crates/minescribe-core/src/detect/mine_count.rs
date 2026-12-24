@@ -186,31 +186,104 @@ fn find_lcd_panel(rgb: &RgbImage, grid: &Grid) -> Option<Rect> {
     None
 }
 
-/// Tightly crops `panel` to the bounding box of all red (ON or dim OFF) segment pixels.
+/// Tightly crops `panel` to the bounding box of all red (ON or dim OFF) segment pixels,
+/// first peeling any solid outer red frame border (e.g., mobile classic dark themes).
 fn tighten_to_segments(rgb: &RgbImage, panel: Rect) -> Option<Rect> {
-    let mut rx0 = u32::MAX;
-    let mut ry0 = u32::MAX;
-    let mut rx1 = 0u32;
-    let mut ry1 = 0u32;
-    for y in panel.y0..=panel.y1 {
-        for x in panel.x0..=panel.x1 {
-            if is_red_any(rgb.get_pixel(x, y).0) {
-                rx0 = rx0.min(x);
-                ry0 = ry0.min(y);
-                rx1 = rx1.max(x);
-                ry1 = ry1.max(y);
+    let red_bbox = |bx0: u32, by0: u32, bx1: u32, by1: u32| -> Option<Rect> {
+        let mut rx0 = u32::MAX;
+        let mut ry0 = u32::MAX;
+        let mut rx1 = 0u32;
+        let mut ry1 = 0u32;
+        for y in by0..=by1 {
+            for x in bx0..=bx1 {
+                if is_red_any(rgb.get_pixel(x, y).0) {
+                    rx0 = rx0.min(x);
+                    ry0 = ry0.min(y);
+                    rx1 = rx1.max(x);
+                    ry1 = ry1.max(y);
+                }
             }
         }
-    }
-    if rx0 >= rx1 || ry0 >= ry1 {
-        return None;
-    }
-    let rect = Rect {
-        x0: rx0,
-        y0: ry0,
-        x1: rx1,
-        y1: ry1,
+        (rx0 < rx1 && ry0 < ry1).then_some(Rect {
+            x0: rx0,
+            y0: ry0,
+            x1: rx1,
+            y1: ry1,
+        })
     };
+
+    let red_on_bbox = |bx0: u32, by0: u32, bx1: u32, by1: u32| -> Option<Rect> {
+        let mut rx0 = u32::MAX;
+        let mut ry0 = u32::MAX;
+        let mut rx1 = 0u32;
+        let mut ry1 = 0u32;
+        for y in by0..=by1 {
+            for x in bx0..=bx1 {
+                if is_red_on(rgb.get_pixel(x, y).0) {
+                    rx0 = rx0.min(x);
+                    ry0 = ry0.min(y);
+                    rx1 = rx1.max(x);
+                    ry1 = ry1.max(y);
+                }
+            }
+        }
+        (rx0 < rx1 && ry0 < ry1).then_some(Rect {
+            x0: rx0,
+            y0: ry0,
+            x1: rx1,
+            y1: ry1,
+        })
+    };
+
+    // Check for a solid bright-red outer frame (ignoring dim chroma-subsampled bleed)
+    // and peel it before tightening to the interior 7-segment digits.
+    let on_box = red_on_bbox(panel.x0, panel.y0, panel.x1, panel.y1)?;
+    let mut px0 = on_box.x0;
+    let mut py0 = on_box.y0;
+    let mut px1 = on_box.x1;
+    let mut py1 = on_box.y1;
+
+    let row_red_frac = |y: u32, x0: u32, x1: u32| -> f64 {
+        let w = (x1 - x0 + 1) as f64;
+        let cnt = (x0..=x1)
+            .filter(|&x| is_red_any(rgb.get_pixel(x, y).0))
+            .count();
+        cnt as f64 / w
+    };
+    let col_red_frac = |x: u32, y0: u32, y1: u32| -> f64 {
+        let h = (y1 - y0 + 1) as f64;
+        let cnt = (y0..=y1)
+            .filter(|&y| is_red_any(rgb.get_pixel(x, y).0))
+            .count();
+        cnt as f64 / h
+    };
+
+    // Only peel an outer red frame when all four perimeter edges are solidly red
+    // (unframed LCD digits like `004` never fill all four edges of their bounding box).
+    let has_solid_red_frame = row_red_frac(py0, px0, px1) >= 0.90
+        && row_red_frac(py1, px0, px1) >= 0.90
+        && col_red_frac(px0, py0, py1) >= 0.90
+        && col_red_frac(px1, py0, py1) >= 0.90;
+    let rect = if has_solid_red_frame {
+        while py0 < py1 && row_red_frac(py0, px0, px1) >= 0.85 {
+            py0 += 1;
+        }
+        while py1 > py0 && row_red_frac(py1, px0, px1) >= 0.85 {
+            py1 -= 1;
+        }
+        while px0 < px1 && col_red_frac(px0, py0, py1) >= 0.85 {
+            px0 += 1;
+        }
+        while px1 > px0 && col_red_frac(px1, py0, py1) >= 0.85 {
+            px1 -= 1;
+        }
+        // Use bright-red pixels inside a peeled frame so a stray dim anti-aliased corner
+        // pixel from the frame border cannot shift the 3-digit slot split.
+        red_on_bbox(px0, py0, px1, py1)?
+    } else {
+        red_bbox(panel.x0, panel.y0, panel.x1, panel.y1)?
+    };
+
     if rect.w() < 18 || rect.h() < 10 {
         return None;
     }
@@ -396,104 +469,16 @@ fn parse_classic_mine_count(rgb: &RgbImage, grid: &Grid) -> Option<i32> {
     parse_stencil_lcd_count(rgb, panel)
 }
 
-/// Renders an `8x12` template string (`'#'` = 1.0, `'.'` = 0.0) into `[f32; 96]`.
-const fn parse_template(rows: [&str; 12]) -> [f32; 96] {
-    let mut out = [0.0f32; 96];
-    let mut r = 0;
-    while r < 12 {
-        let bytes = rows[r].as_bytes();
-        let mut c = 0;
-        while c < 8 {
-            out[r * 8 + c] = if bytes[c] == b'#' { 1.0 } else { 0.0 };
-            c += 1;
-        }
-        r += 1;
-    }
-    out
-}
-
-// Clean sans-serif digit prototypes (0..=9) for Google Minesweeper & The Clean One headers.
-const HEADER_TEMPLATES: [(char, [f32; 96]); 10] = [
-    (
-        '0',
-        parse_template([
-            ".######.", "########", "##....##", "##....##", "##....##", "##....##", "##....##",
-            "##....##", "##....##", "##....##", "########", ".######.",
-        ]),
-    ),
-    (
-        '1',
-        parse_template([
-            "....####", ".#######", "#####.##", "#....###", ".....###", ".....###", ".....###",
-            ".....###", ".....###", ".....###", ".....###", ".....###",
-        ]),
-    ),
-    (
-        '2',
-        parse_template([
-            ".######.", "########", "##....##", "......##", ".....###", "....###.", "...###..",
-            "..###...", ".###....", "###.....", "########", "########",
-        ]),
-    ),
-    (
-        '3',
-        parse_template([
-            ".######.", "########", "##....##", "......##", ".....###", "..#####.", "..#####.",
-            "......##", "......##", "##....##", "########", ".######.",
-        ]),
-    ),
-    (
-        '4',
-        parse_template([
-            ".....##.", "....###.", "...####.", "..#####.", ".###.##.", "###..##.", "##...##.",
-            "########", "########", ".....##.", ".....##.", ".....##.",
-        ]),
-    ),
-    (
-        '5',
-        parse_template([
-            "#######.", "#######.", "##......", "##......", "######..", "#######.", ".....###",
-            "......##", "......##", "##...###", "#######.", ".#####..",
-        ]),
-    ),
-    (
-        '6',
-        parse_template([
-            "..#####.", ".######.", "###.....", "##......", "##.###..", "#######.", "###..###",
-            "##....##", "##....##", "###..###", ".######.", "..####..",
-        ]),
-    ),
-    (
-        '7',
-        parse_template([
-            "########", "########", "......##", ".....##.", ".....##.", "....##..", "....##..",
-            "...##...", "...##...", "..##....", "..##....", "..##....",
-        ]),
-    ),
-    (
-        '8',
-        parse_template([
-            ".######.", "########", "##....##", "##....##", ".######.", ".######.", "##....##",
-            "##....##", "##....##", "##....##", "########", ".######.",
-        ]),
-    ),
-    (
-        '9',
-        parse_template([
-            "..####..", ".######.", "###..###", "##....##", "##....##", "###..###", ".#######",
-            "..###.##", "......##", ".....###", ".######.", ".#####..",
-        ]),
-    ),
-];
-
 fn classify_white_digit(rgb: &RgbImage, rect: Rect) -> Option<char> {
+    use crate::detect::glyph::{
+        SANS_NINE_TEMPLATE, SANS_TEMPLATES, SANS_ZERO_TEMPLATE, T_LEN, TH, TW, ncc,
+    };
+
     if rect.h() as f64 / rect.w().max(1) as f64 >= 2.0 {
         return Some('1');
     }
 
-    const TW: usize = 8;
-    const TH: usize = 12;
-    let mut sample = [0.0f32; TW * TH];
+    let mut sample = [0.0f32; T_LEN];
     let cw = rect.w() as f64;
     let ch = rect.h() as f64;
 
@@ -522,53 +507,42 @@ fn classify_white_digit(rgb: &RgbImage, rect: Rect) -> Option<char> {
         }
     }
 
-    let s_mean: f32 = sample.iter().sum::<f32>() / 96.0;
-    let s_norm: f32 = sample
-        .iter()
-        .map(|&v| (v - s_mean) * (v - s_mean))
-        .sum::<f32>()
-        .sqrt();
-    if s_norm < 1e-4 {
-        return None;
+    let mut best_ch = '0';
+    let mut best_score = ncc(&sample, &SANS_ZERO_TEMPLATE);
+
+    let nine_score = ncc(&sample, &SANS_NINE_TEMPLATE);
+    if nine_score > best_score {
+        best_score = nine_score;
+        best_ch = '9';
     }
 
-    let mut best_ch = None;
-    let mut best_score = f32::NEG_INFINITY;
-    for &(ch, ref tmpl) in &HEADER_TEMPLATES {
-        let t_mean: f32 = tmpl.iter().sum::<f32>() / 96.0;
-        let mut dot = 0.0f32;
-        let mut t_norm_sq = 0.0f32;
-        for i in 0..96 {
-            let ds = sample[i] - s_mean;
-            let dt = tmpl[i] - t_mean;
-            dot += ds * dt;
-            t_norm_sq += dt * dt;
-        }
-        let ncc = dot / (s_norm * t_norm_sq.sqrt().max(1e-4));
-        if ncc > best_score {
-            best_score = ncc;
-            best_ch = Some(ch);
+    for &(cell, ref tmpl) in &SANS_TEMPLATES {
+        let score = ncc(&sample, tmpl);
+        if score > best_score {
+            best_score = score;
+            if let crate::board::Cell::Number(d) = cell {
+                best_ch = (b'0' + d) as char;
+            }
         }
     }
 
     if best_score < 0.35 {
         return None;
     }
-    let ch = best_ch?;
-    if ch == '3' || ch == '5' {
+    if best_ch == '3' || best_ch == '5' {
         let mut ul = 0.0f32;
         let mut ur = 0.0f32;
         for r in 2..5 {
             for c in 0..2 {
-                ul += sample[r * 8 + c];
+                ul += sample[r * TW + c];
             }
             for c in 6..8 {
-                ur += sample[r * 8 + c];
+                ur += sample[r * TW + c];
             }
         }
         return Some(if ul > ur + 0.3 { '5' } else { '3' });
     }
-    Some(ch)
+    Some(best_ch)
 }
 
 /// Parses a sequence of white digits positioned to the right of a header icon `icon`.
