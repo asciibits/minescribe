@@ -65,7 +65,7 @@ fn dark_theme() -> Theme {
             [168, 128, 224], // 4 purple
             [225, 185, 50],  // 5 golden yellow (matches minesweeper.online dark)
             [0, 185, 185],   // 6 teal
-            [130, 134, 138], // 7 medium gray
+            [153, 153, 153], // 7 medium gray (matches minesweeper.online & asciibits dark)
             [210, 215, 220], // 8 bright light gray
         ],
     }

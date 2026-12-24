@@ -202,12 +202,18 @@ fn classify_classic_number(fg: [u8; 3], dark_mode: bool) -> Cell {
     let min_c = r.min(g).min(b) as i32;
     let sat = max_c - min_c;
 
-    // Low-saturation numbers: 7 (darker) and 8 (lighter).
-    // In classic light mode `7` is black and `8` is medium gray; in dark mode
-    // (e.g., minesweeper.online `skin_hdd`) `7` is medium gray and `8` is bright light gray.
+    // Low-saturation numbers: 7 and 8.
+    // Classic light mode uses black `7` and medium-gray `8`.
+    // Dark mode (`minesweeper.online` `skin_hdd` and `asciibits`) uses `#999` (`lum ~153`) for `7`,
+    // while `8` is brighter (`~214`) on MSO dark and darker (`~114`) on `asciibits` dark.
     if sat < 30 {
-        let split = if dark_mode { 165.0 } else { 90.0 };
-        if lum < split {
+        if dark_mode {
+            if lum < 60.0 || (138.0..=172.0).contains(&lum) {
+                return Cell::Number(7);
+            }
+            return Cell::Number(8);
+        }
+        if lum < 90.0 {
             return Cell::Number(7);
         }
         return Cell::Number(8);
@@ -269,9 +275,15 @@ fn classify_classic_cell(
     let is_raised = is_raised_bevel(rgb, grid, row, col, bevel_thresh);
 
     if is_raised {
-        let bg = cell_bg_color(rgb, x, y, w, h);
-        let (frac, _, red_count, dark_count) = foreground_stats(rgb, x, y, w, h, bg, 35.0);
-        let total = (w * h) as f64;
+        let (fx, fy, fw, fh) = grid.cell_rect(row, col, 0.22);
+        let (rx, ry, rw, rh) = if fw >= 4 && fh >= 4 {
+            (fx, fy, fw, fh)
+        } else {
+            (x, y, w, h)
+        };
+        let bg = cell_bg_color(rgb, rx, ry, rw, rh);
+        let (frac, _, red_count, dark_count) = foreground_stats(rgb, rx, ry, rw, rh, bg, 35.0);
+        let total = (rw * rh) as f64;
         let has_flag_color =
             red_count as f64 / total > 0.015 || (dark_count as f64 / total > 0.03 && frac > 0.04);
         if frac > 0.03 && has_flag_color {
@@ -642,7 +654,7 @@ pub fn classify_grid_board(
     // skew the OLS cell pitch.
     let (sample_grid, r_off, c_off, r_lim, c_lim) =
         if (row_start > 0 || row_end < grid.rows || col_start > 0 || col_end < grid.cols)
-            && (grid.cell_w - grid.cell_h).abs() > 0.8
+            && (grid.cell_w - grid.cell_h).abs() > 0.4
         {
             let pad_x = (grid.cell_w * 0.12).round() as u32;
             let pad_y = (grid.cell_h * 0.12).round() as u32;
@@ -771,8 +783,13 @@ mod tests {
         );
         assert_eq!(classify_classic_number([18, 20, 22], true), Cell::Number(7));
         assert_eq!(
-            classify_classic_number([130, 134, 138], true),
+            classify_classic_number([153, 153, 153], true),
             Cell::Number(7)
+        );
+        // `asciibits` dark mode renders `8` darker (~114) than `7` (~153).
+        assert_eq!(
+            classify_classic_number([107, 115, 124], true),
+            Cell::Number(8)
         );
         assert_eq!(
             classify_classic_number([210, 215, 220], true),
