@@ -370,6 +370,48 @@ fn fit_axis(profile: &[f64], period: f64) -> Option<(f64, f64, usize, f64)> {
     Some((final_origin, final_step, count - 1, contrast))
 }
 
+/// Re-fits a previously detected [`Grid`]'s origin and cell spacing strictly inside the
+/// trimmed sub-rectangle `[x_min..x_max, y_min..y_max]` so outer header/frame borders
+/// cannot skew the OLS regression slope.
+pub(crate) fn refit_grid_in_bounds(
+    rgb: &RgbImage,
+    grid: &Grid,
+    x_min: u32,
+    x_max: u32,
+    y_min: u32,
+    y_max: u32,
+) -> Option<Grid> {
+    let w = rgb.width();
+    let h = rgb.height();
+    let rx0 = x_min.min(w);
+    let rx1 = x_max.min(w);
+    let ry0 = y_min.min(h);
+    let ry1 = y_max.min(h);
+    if rx1 <= rx0 + 20 || ry1 <= ry0 + 20 {
+        return None;
+    }
+
+    let (col_e, row_e) = edge_profiles(rgb, rx0, rx1, ry0, ry1);
+    let approx = (grid.cell_w + grid.cell_h) * 0.5;
+    let (x0, cw, cols, cx) = fit_axis(&col_e[rx0 as usize..rx1 as usize], approx)?;
+    let (y0, ch, rows, cy) = fit_axis(&row_e[ry0 as usize..ry1 as usize], approx)?;
+
+    let aspect = (cw / ch).max(ch / cw);
+    if aspect > 1.15 || cols < 6 || rows < 6 {
+        return None;
+    }
+
+    Some(Grid {
+        x0: x0 + rx0 as f64,
+        y0: y0 + ry0 as f64,
+        cell_w: cw,
+        cell_h: ch,
+        cols,
+        rows,
+        line_contrast: cx.min(cy),
+    })
+}
+
 /// Attempts to locate an axis-aligned Minesweeper grid using periodic edge energy.
 ///
 /// Works for classic beveled boards (light and dark), `minesweeper.online`,

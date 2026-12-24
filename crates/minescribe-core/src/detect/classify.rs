@@ -100,22 +100,36 @@ fn bevel_score(rgb: &RgbImage, grid: &Grid, row: usize, col: usize) -> f64 {
 
 /// Returns true if the cell shows a classic 3D raised bevel.
 ///
-/// Primarily requires both `top - bottom` and `left - right` to clear `thresh`.
-/// Also handles 1px sub-pixel drift where one full axis is strongly beveled (`>= 55`)
-/// and the other is still positive (`>= 4`), or the bottom row where the outer white
-/// window frame can invert `top - bottom` while `left - right` stays strong.
+/// Measures the interior left-vs-right bevel contrast just inside the outer grid line,
+/// averaged over two rows near the vertical midpoint (staying clear of the corner bevels
+/// and centered digits). On classic light/dark raised tiles the left inner edge is brightly
+/// highlighted while the right inner edge is darkly shadowed; flat revealed tiles have ~0
+/// contrast even when neighboring tiles bleed onto the outer border line.
 fn is_raised_bevel(rgb: &RgbImage, grid: &Grid, row: usize, col: usize, thresh: f64) -> bool {
+    let (x0, y0, w, h) = grid.cell_rect(row, col, 0.06);
+    if w >= 6 && h >= 6 {
+        let mid_y = y0 + h / 2;
+        let in_l = luma(rgb.get_pixel(x0 + 1, mid_y).0);
+        let in_r = luma(rgb.get_pixel(x0 + w - 2, mid_y).0);
+        let lr_inner = in_l - in_r;
+        // Guard against random horizontal noise by also checking the top-half/bottom-half
+        // inner side edges stay non-negative (or match cleanly).
+        if lr_inner >= thresh * 1.4 {
+            let y1 = y0 + h / 3;
+            let y2 = y0 + (h * 2) / 3;
+            let l1 = luma(rgb.get_pixel(x0 + 1, y1).0);
+            let r1 = luma(rgb.get_pixel(x0 + w - 2, y1).0);
+            let l2 = luma(rgb.get_pixel(x0 + 1, y2).0);
+            let r2 = luma(rgb.get_pixel(x0 + w - 2, y2).0);
+            if (l1 - r1) >= thresh * 0.8 && (l2 - r2) >= thresh * 0.8 {
+                return true;
+            }
+        }
+        return false;
+    }
+
     let (tb, lr) = bevel_components(rgb, grid, row, col);
-    if tb.min(lr) >= thresh {
-        return true;
-    }
-    if tb >= 55.0 && lr >= 4.0 {
-        return true;
-    }
-    if lr >= 55.0 && (tb >= 4.0 || (row + 1 == grid.rows && tb >= -35.0)) {
-        return true;
-    }
-    false
+    tb.min(lr) >= thresh
 }
 
 /// Collects pixels strongly differing from `bg`, returning `(fraction, mean_top_half_rgb)`.
@@ -188,12 +202,20 @@ fn classify_classic_number(fg: [u8; 3], dark_mode: bool) -> Cell {
     let min_c = r.min(g).min(b) as i32;
     let sat = max_c - min_c;
 
-    // Low-saturation numbers: 7 (black/very dark) and 8 (gray).
+    // Low-saturation numbers: 7 (darker) and 8 (lighter).
+    // In classic light mode `7` is black and `8` is medium gray; in dark mode
+    // (e.g., minesweeper.online `skin_hdd`) `7` is medium gray and `8` is bright light gray.
     if sat < 30 {
-        if lum < 90.0 {
+        let split = if dark_mode { 165.0 } else { 90.0 };
+        if lum < split {
             return Cell::Number(7);
         }
         return Cell::Number(8);
+    }
+
+    // Golden yellow / amber -> 5 (used by minesweeper.online dark theme `skin_hdd`).
+    if dark_mode && ri > bi + 60 && gi > bi + 40 && (ri - gi).abs() < 80 {
+        return Cell::Number(5);
     }
 
     // Cyan / Teal -> 6 (green and blue nearly equal; sky-blue `1` in dark mode has b > g + 30).
@@ -208,7 +230,8 @@ fn classify_classic_number(fg: [u8; 3], dark_mode: bool) -> Cell {
 
     // Red / Maroon -> 3 (bright) vs 5 (dark).
     if ri > gi + 35 && ri > bi + 35 {
-        if ri >= 180 {
+        let bright_thresh = if dark_mode { 225 } else { 180 };
+        if ri >= bright_thresh {
             return Cell::Number(3);
         }
         return Cell::Number(5);
@@ -272,7 +295,42 @@ fn classify_classic_cell(
         return Cell::Empty;
     }
 
+    // Exploded mine: cell background itself is strongly red with dark foreground pixels.
+    let is_red_bg =
+        bg[0] as i32 > bg[1] as i32 + 60 && bg[0] as i32 > bg[2] as i32 + 60 && bg[0] > 140;
+    if is_red_bg && frac > 0.12 {
+        return Cell::Mine;
+    }
+
     let cell = classify_classic_number(fg_mean, dark_mode);
+
+    // Disambiguate unexploded mine (`*`) vs `7` using central fill ratio:
+    // a mine's solid round body fills ~70-95% of the cell center, while a `7` stroke
+    // leaves most of the center empty (~20-40%).
+    if cell == Cell::Number(7) {
+        let (cx, cy, cw, ch) = grid.cell_rect(row, col, 0.32);
+        if cw > 0 && ch > 0 {
+            let mut dark_center = 0usize;
+            let mut bright_glint = 0usize;
+            let bg_l = luma(bg);
+            for py in cy..cy + ch {
+                for px in cx..cx + cw {
+                    let pl = luma(rgb.get_pixel(px, py).0);
+                    if pl < 45.0 && pl < bg_l - 25.0 {
+                        dark_center += 1;
+                    } else if pl > 200.0 {
+                        bright_glint += 1;
+                    }
+                }
+            }
+            let center_total = (cw * ch) as f64;
+            let fill = (dark_center + bright_glint) as f64 / center_total;
+            if fill >= 0.58 {
+                return Cell::Mine;
+            }
+        }
+    }
+
     // On small classic tiles where sub-pixel drift can weaken the bevel score, a flag's
     // bright-red triangle + black pole averages to maroon (resembling `5`). A real `5`
     // has neither bright-red nor pure-black pixels.
@@ -355,11 +413,16 @@ fn classify_google_cell(rgb: &RgbImage, grid: &Grid, row: usize, col: usize) -> 
 /// Returns true if a grid row appears to be real board tiles rather than header/UI chrome
 /// (e.g., the 7-segment timer row or replay slider row on `minesweeper.online` mobile).
 fn is_valid_classic_row(rgb: &RgbImage, grid: &Grid, row: usize, dark_mode: bool) -> bool {
+    let bevel_thresh = if dark_mode { 16.0 } else { 22.0 };
     let mut normal_bg_cells = 0usize;
     let mut weird_cells = 0usize;
 
     for col in 0..grid.cols {
-        let (x, y, w, h) = grid.cell_rect(row, col, 0.18);
+        if is_raised_bevel(rgb, grid, row, col, bevel_thresh) {
+            normal_bg_cells += 1;
+            continue;
+        }
+        let (x, y, w, h) = grid.cell_rect(row, col, 0.10);
         if w == 0 || h == 0 {
             continue;
         }
@@ -410,7 +473,67 @@ fn is_ui_strip_row(
             matching_bg += 1;
         }
     }
-    raised <= 1 && total > 0 && (matching_bg as f64 / total as f64) < 0.5
+    raised <= 1 && total > 0 && (matching_bg as f64 / total as f64) < 0.25
+}
+
+/// Checks if a row is part of the top window chrome (7-segment counter/timer box and frame
+/// border) rather than board tiles. Header rows contain almost exclusively bright-red/black
+/// 7-segment display cells or solid frame strips with zero real raised tiles inside.
+fn is_header_or_frame_row(rgb: &RgbImage, grid: &Grid, row: usize, dark_mode: bool) -> bool {
+    let bevel_thresh = if dark_mode { 16.0 } else { 22.0 };
+    let mut seven_seg_cells = 0usize;
+    let mut raised = 0usize;
+    for col in 0..grid.cols {
+        if is_raised_bevel(rgb, grid, row, col, bevel_thresh) {
+            raised += 1;
+        }
+        let (x, y, w, h) = grid.cell_rect(row, col, 0.12);
+        if w == 0 || h == 0 {
+            continue;
+        }
+        let mut near_black = 0usize;
+        let mut bright_red = 0usize;
+        for py in y..y + h {
+            for px in x..x + w {
+                let p = rgb.get_pixel(px, py).0;
+                if luma(p) < 25.0 {
+                    near_black += 1;
+                } else if p[0] > 180 && p[1] < 40 && p[2] < 40 {
+                    bright_red += 1;
+                }
+            }
+        }
+        let total = (w * h) as f64;
+        if near_black as f64 / total > 0.18 && bright_red as f64 / total > 0.18 {
+            seven_seg_cells += 1;
+        }
+    }
+    seven_seg_cells >= 2 || (raised == 0 && seven_seg_cells >= 1)
+}
+
+/// Checks if a column is actually an outer vertical window frame/bevel rather than board tiles.
+fn is_frame_col(rgb: &RgbImage, grid: &Grid, col: usize, row_start: usize, row_end: usize) -> bool {
+    let mut uniform_white_or_edge = 0usize;
+    let mut total = 0usize;
+    for row in row_start..row_end {
+        let (x, y, w, h) = grid.cell_rect(row, col, 0.10);
+        if w < 4 || h < 4 {
+            continue;
+        }
+        total += 1;
+        // On an outer window border column, the left edge of the cell is bright white webpage
+        // margin or outer frame (luma > 240) all the way down the column.
+        let mut bright_left = 0usize;
+        for py in y..y + h {
+            if luma(rgb.get_pixel(x, py).0) > 240.0 {
+                bright_left += 1;
+            }
+        }
+        if bright_left as f64 / h as f64 > 0.75 {
+            uniform_white_or_edge += 1;
+        }
+    }
+    total > 0 && uniform_white_or_edge as f64 / total as f64 >= 0.75
 }
 
 /// Estimates the dominant flat revealed cell background color across the grid.
@@ -436,7 +559,7 @@ pub fn classify_grid_board(
     grid: &Grid,
     style: BoardStyle,
 ) -> Result<(Board, Grid), MineScribeError> {
-    let (row_start, row_end) = match style {
+    let (row_start, row_end, col_start, col_end) = match style {
         BoardStyle::ClassicLight | BoardStyle::ClassicDark => {
             let dark_mode = style == BoardStyle::ClassicDark;
             let revealed_bg = global_revealed_bg(rgb, grid, dark_mode);
@@ -444,7 +567,8 @@ pub fn classify_grid_board(
             let mut r1 = grid.rows;
             while r0 < r1
                 && (!is_valid_classic_row(rgb, grid, r0, dark_mode)
-                    || is_ui_strip_row(rgb, grid, r0, revealed_bg, dark_mode))
+                    || is_ui_strip_row(rgb, grid, r0, revealed_bg, dark_mode)
+                    || is_header_or_frame_row(rgb, grid, r0, dark_mode))
             {
                 r0 += 1;
             }
@@ -454,37 +578,138 @@ pub fn classify_grid_board(
             {
                 r1 -= 1;
             }
-            (r0, r1)
+            // Trim outer frame spacer row directly beneath a header (e.g. mso_light_all.png).
+            let mut c0 = 0usize;
+            let mut c1 = grid.cols;
+            while c0 < c1 && is_frame_col(rgb, grid, c0, r0, r1) {
+                c0 += 1;
+            }
+            while c1 > c0 && is_frame_col(rgb, grid, c1 - 1, r0, r1) {
+                c1 -= 1;
+            }
+            // If we trimmed a header row above `r0`, also drop a flat separator row at `r0`
+            // whose cells match neither real revealed tiles nor raised bevels.
+            while r0 < r1 {
+                let mut raised = 0usize;
+                let mut dark_edge = 0usize;
+                let mut content = 0usize;
+                for col in c0..c1 {
+                    let bevel_thresh = if dark_mode { 16.0 } else { 22.0 };
+                    if is_raised_bevel(rgb, grid, r0, col, bevel_thresh) {
+                        raised += 1;
+                    }
+                    let (x, y, w, h) = grid.cell_rect(r0, col, 0.18);
+                    if w == 0 || h == 0 {
+                        continue;
+                    }
+                    let bg = cell_bg_color(rgb, x, y, w, h);
+                    let (frac, _, _, _) = foreground_stats(rgb, x, y, w, h, bg, 35.0);
+                    if frac >= 0.025 {
+                        content += 1;
+                    }
+                    if luma(bg) < 120.0 && !dark_mode {
+                        dark_edge += 1;
+                    }
+                }
+                if r0 > 0 && raised == 0 && content == 0 && dark_edge == 0 {
+                    // Blank top separator frame strip right beneath header.
+                    r0 += 1;
+                } else {
+                    break;
+                }
+            }
+            (r0, r1, c0, c1)
         }
-        _ => (0, grid.rows),
+        _ => (0, grid.rows, 0, grid.cols),
     };
 
     let trimmed_rows = row_end.saturating_sub(row_start);
-    if trimmed_rows == 0 {
+    let trimmed_cols = col_end.saturating_sub(col_start);
+    if trimmed_rows == 0 || trimmed_cols == 0 {
         return Err(MineScribeError::BoardNotFound);
     }
 
     let trimmed_grid = Grid {
+        x0: grid.col_x(col_start),
         y0: grid.row_y(row_start),
+        cols: trimmed_cols,
         rows: trimmed_rows,
         ..*grid
     };
 
-    let mut cells = Vec::with_capacity(trimmed_grid.rows * trimmed_grid.cols);
-    for row in row_start..row_end {
-        for col in 0..grid.cols {
+    // If outer header/frame rows or columns were trimmed and the aspect ratio drifted,
+    // re-fit the grid strictly inside the trimmed board bounds so outer borders cannot
+    // skew the OLS cell pitch.
+    let (sample_grid, r_off, c_off, r_lim, c_lim) =
+        if (row_start > 0 || row_end < grid.rows || col_start > 0 || col_end < grid.cols)
+            && (grid.cell_w - grid.cell_h).abs() > 0.8
+        {
+            let pad_x = (grid.cell_w * 0.12).round() as u32;
+            let pad_y = (grid.cell_h * 0.12).round() as u32;
+            let x0 = (trimmed_grid.x0.max(0.0) as u32).saturating_sub(pad_x);
+            let x1 = (trimmed_grid.col_x(trimmed_grid.cols).round() as u32).saturating_add(pad_x);
+            let y0 = (trimmed_grid.y0.max(0.0) as u32).saturating_sub(pad_y);
+            let y1 = (trimmed_grid.row_y(trimmed_grid.rows).round() as u32).saturating_add(pad_y);
+            if let Some(refit) =
+                crate::detect::grid::refit_grid_in_bounds(rgb, &trimmed_grid, x0, x1, y0, y1)
+                && refit.cols == trimmed_cols
+                && refit.rows == trimmed_rows
+            {
+                (refit, 0, 0, refit.rows, refit.cols)
+            } else {
+                (*grid, row_start, col_start, row_end, col_end)
+            }
+        } else {
+            (*grid, row_start, col_start, row_end, col_end)
+        };
+
+    let mut cells = Vec::with_capacity((r_lim - r_off) * (c_lim - c_off));
+    for row in r_off..r_lim {
+        for col in c_off..c_lim {
             let cell = match style {
-                BoardStyle::ClassicLight => classify_classic_cell(rgb, grid, row, col, false),
-                BoardStyle::ClassicDark => classify_classic_cell(rgb, grid, row, col, true),
-                BoardStyle::Google => classify_google_cell(rgb, grid, row, col),
+                BoardStyle::ClassicLight => {
+                    classify_classic_cell(rgb, &sample_grid, row, col, false)
+                }
+                BoardStyle::ClassicDark => classify_classic_cell(rgb, &sample_grid, row, col, true),
+                BoardStyle::Google => classify_google_cell(rgb, &sample_grid, row, col),
                 BoardStyle::CleanOne => Cell::Unknown,
             };
             cells.push(cell);
         }
     }
 
-    let board = Board::new(trimmed_grid.cols, trimmed_grid.rows, cells)?;
-    Ok((board, trimmed_grid))
+    let w = c_lim - c_off;
+    let mut h = r_lim - r_off;
+    let mut final_start = 0usize;
+    // Drop a leading/trailing frame-bevel separator row that classified uniformly as `8`
+    // (physically impossible on a Minesweeper board since every `8` needs 8 surrounding mines).
+    if matches!(style, BoardStyle::ClassicLight | BoardStyle::ClassicDark) {
+        while final_start < h
+            && cells[final_start * w..(final_start + 1) * w]
+                .iter()
+                .all(|&c| c == Cell::Number(8))
+        {
+            final_start += 1;
+        }
+        while h > final_start
+            && cells[(h - 1) * w..h * w]
+                .iter()
+                .all(|&c| c == Cell::Number(8))
+        {
+            h -= 1;
+        }
+    }
+
+    let final_rows = h.saturating_sub(final_start);
+    let final_cells = cells[final_start * w..h * w].to_vec();
+    let final_grid = Grid {
+        y0: sample_grid.row_y(r_off + final_start),
+        cols: w,
+        rows: final_rows,
+        ..sample_grid
+    };
+    let board = Board::new(w, final_rows, final_cells)?;
+    Ok((board, final_grid))
 }
 
 #[cfg(test)]
@@ -532,8 +757,26 @@ mod tests {
             Cell::Number(4)
         );
         assert_eq!(
+            classify_classic_number([205, 92, 92], true),
+            Cell::Number(5)
+        );
+        // minesweeper.online dark theme (`skin_hdd`) uses golden-yellow 5, mid-gray 7, bright 8.
+        assert_eq!(
+            classify_classic_number([225, 185, 50], true),
+            Cell::Number(5)
+        );
+        assert_eq!(
             classify_classic_number([0, 175, 175], true),
             Cell::Number(6)
+        );
+        assert_eq!(classify_classic_number([18, 20, 22], true), Cell::Number(7));
+        assert_eq!(
+            classify_classic_number([130, 134, 138], true),
+            Cell::Number(7)
+        );
+        assert_eq!(
+            classify_classic_number([210, 215, 220], true),
+            Cell::Number(8)
         );
     }
 

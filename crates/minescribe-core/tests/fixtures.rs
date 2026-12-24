@@ -18,11 +18,21 @@ fn detects_expected_styles_and_dimensions() {
         ("classic_4.png", BoardStyle::ClassicLight, 30, 16),
         ("local.png", BoardStyle::ClassicDark, 30, 16),
         ("mso_dark_1.webp", BoardStyle::ClassicDark, 16, 16),
+        ("mso_light_all.png", BoardStyle::ClassicLight, 9, 9),
+        ("mso_dark_all.png", BoardStyle::ClassicDark, 9, 9),
         ("google_1.webp", BoardStyle::Google, 13, 27),
         ("random_1.png", BoardStyle::ClassicLight, 14, 14),
+        ("random_2.jpeg", BoardStyle::ClassicLight, 14, 30),
         ("clean_1.jpeg", BoardStyle::CleanOne, 18, 31),
         ("clean_2.webp", BoardStyle::CleanOne, 17, 32),
         ("clean_4.jpeg", BoardStyle::CleanOne, 18, 22),
+        (
+            "synth_classic_light_all.png",
+            BoardStyle::ClassicLight,
+            10,
+            8,
+        ),
+        ("synth_classic_dark_all.png", BoardStyle::ClassicDark, 10, 8),
     ];
 
     for (name, expected_style, expected_w, expected_h) in cases {
@@ -45,14 +55,20 @@ fn detects_expected_styles_and_dimensions() {
 #[test]
 fn matches_golden_ascii_outputs() {
     let cases = [
+        ("calssic_1.png", "calssic_1.txt"),
         ("classic_4.png", "classic_4.txt"),
         ("local.png", "local.txt"),
         ("google_1.webp", "google_1.txt"),
         ("mso_dark_1.webp", "mso_dark_1.txt"),
+        ("mso_light_all.png", "mso_light_all.txt"),
+        ("mso_dark_all.png", "mso_dark_all.txt"),
         ("random_1.png", "random_1.txt"),
+        ("random_2.jpeg", "random_2.txt"),
         ("clean_1.jpeg", "clean_1.txt"),
         ("clean_2.webp", "clean_2.txt"),
         ("clean_4.jpeg", "clean_4.txt"),
+        ("synth_classic_light_all.png", "synth_classic_light_all.txt"),
+        ("synth_classic_dark_all.png", "synth_classic_dark_all.txt"),
     ];
 
     for (img_name, golden_name) in cases {
