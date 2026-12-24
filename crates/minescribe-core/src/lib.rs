@@ -5,11 +5,23 @@ pub mod board;
 pub mod detect;
 pub mod error;
 
-pub use ascii::render_board;
+pub use ascii::{AsciiOptions, render_board, render_board_with_options};
 pub use board::{Board, Cell};
-pub use detect::detect_board;
+pub use detect::{BoardStyle, ParsedBoard, detect_board, parse_board};
 pub use error::MineScribeError;
 pub use image;
+
+/// Decodes raw image bytes (PNG, JPEG, or WebP) and returns structured board metadata
+/// (grid contents, detected style, and optional remaining mine count).
+pub fn parse_image_bytes(bytes: &[u8]) -> Result<ParsedBoard, MineScribeError> {
+    let image = image::load_from_memory(bytes)?;
+    parse_image(&image)
+}
+
+/// Parses a decoded image into structured board metadata.
+pub fn parse_image(image: &image::DynamicImage) -> Result<ParsedBoard, MineScribeError> {
+    parse_board(image)
+}
 
 /// Decodes raw image bytes (PNG, JPEG, or WebP), detects a Minesweeper board,
 /// and renders it as ASCII text.
@@ -20,8 +32,8 @@ pub fn transcribe_image_bytes(bytes: &[u8]) -> Result<String, MineScribeError> {
 
 /// Detects a Minesweeper board in a decoded image and renders it as ASCII text.
 pub fn transcribe_image(image: &image::DynamicImage) -> Result<String, MineScribeError> {
-    let board = detect_board(image)?;
-    Ok(render_board(&board))
+    let parsed = parse_image(image)?;
+    Ok(render_board(&parsed.board))
 }
 
 #[cfg(test)]

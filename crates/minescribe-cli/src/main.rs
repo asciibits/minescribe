@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::Parser;
+use minescribe_core::{AsciiOptions, render_board_with_options};
 
 #[derive(Debug, Parser)]
 #[command(name = "minescribe", version, about)]
@@ -13,6 +14,18 @@ struct Cli {
     /// Optional path to write the ASCII output to instead of stdout.
     #[arg(short, long)]
     output: Option<PathBuf>,
+
+    /// Insert a single space between adjacent cells in each row.
+    #[arg(long)]
+    spaced: bool,
+
+    /// Wrap the ASCII board in a `+---+` border.
+    #[arg(long)]
+    bordered: bool,
+
+    /// Print detected metadata (dimensions, style, mine count) to stderr.
+    #[arg(long)]
+    info: bool,
 
     /// Optional directory to write intermediate debug visualization images into.
     #[arg(long)]
@@ -28,8 +41,11 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         let debug = minescribe_core::detect::analyze_image(&image);
         match (&debug.grid, &debug.style) {
             (Some(grid), Some(style)) => {
+                let mines = debug
+                    .mine_count
+                    .map_or_else(|| "none".to_owned(), |n| n.to_string());
                 eprintln!(
-                    "detected grid: {}x{} (cell {:.2}x{:.2}px at {:.1},{:.1}, contrast {:.2}, style {:?})",
+                    "detected grid: {}x{} (cell {:.2}x{:.2}px at {:.1},{:.1}, contrast {:.2}, style {}, mines {})",
                     grid.cols,
                     grid.rows,
                     grid.cell_w,
@@ -37,7 +53,8 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                     grid.x0,
                     grid.y0,
                     grid.line_contrast,
-                    style
+                    style,
+                    mines
                 );
                 let overlay = minescribe_core::detect::render_grid_overlay(&image, grid);
                 let stem = cli
@@ -56,7 +73,26 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
 
-    let ascii = minescribe_core::transcribe_image_bytes(&bytes)?;
+    let parsed = minescribe_core::parse_image_bytes(&bytes)?;
+    if cli.info {
+        let mines = parsed
+            .mine_count
+            .map_or_else(|| "none".to_owned(), |n| n.to_string());
+        eprintln!(
+            "board: {}x{}, style: {}, mines: {}",
+            parsed.board.width(),
+            parsed.board.height(),
+            parsed.style,
+            mines
+        );
+    }
+
+    let options = AsciiOptions {
+        spaced: cli.spaced,
+        bordered: cli.bordered,
+        ..AsciiOptions::default()
+    };
+    let ascii = render_board_with_options(&parsed.board, &options);
 
     if let Some(output_path) = cli.output {
         fs::write(output_path, ascii)?;

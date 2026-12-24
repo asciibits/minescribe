@@ -15,6 +15,24 @@ pub enum BoardStyle {
     CleanOne,
 }
 
+impl BoardStyle {
+    /// Returns a stable lowercase identifier for this board style.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ClassicLight => "classic-light",
+            Self::ClassicDark => "classic-dark",
+            Self::Google => "google",
+            Self::CleanOne => "clean-one",
+        }
+    }
+}
+
+impl std::fmt::Display for BoardStyle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// Classifies the visual style of a board given a detected edge-based [`Grid`].
 pub fn classify_grid_style(rgb: &RgbImage, grid: &Grid) -> BoardStyle {
     let mut sum_luma = 0.0f64;

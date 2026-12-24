@@ -1,6 +1,7 @@
 pub mod classify;
 pub mod clean_one;
 pub mod grid;
+pub mod mine_count;
 pub mod style;
 
 use image::{DynamicImage, Rgb, RgbImage};
@@ -10,43 +11,79 @@ use crate::error::MineScribeError;
 pub use grid::Grid;
 pub use style::BoardStyle;
 
+/// Structured output from parsing a Minesweeper board image.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParsedBoard {
+    pub board: Board,
+    pub style: BoardStyle,
+    /// Remaining mine counter displayed in the board UI, when available.
+    pub mine_count: Option<i32>,
+}
+
 /// Intermediate artifacts produced during detection for visual debugging.
 #[derive(Debug, Clone)]
 pub struct DetectionDebug {
     pub grid: Option<Grid>,
     pub style: Option<BoardStyle>,
+    pub mine_count: Option<i32>,
 }
 
-/// Detects a Minesweeper board inside the provided image.
-pub fn detect_board(image: &DynamicImage) -> Result<Board, MineScribeError> {
+/// Parses a Minesweeper board image into structured board contents, style, and optional mine count.
+pub fn parse_board(image: &DynamicImage) -> Result<ParsedBoard, MineScribeError> {
     let rgb = image.to_rgb8();
     if clean_one::looks_like_clean_one(&rgb)
         && let Some(grid) = clean_one::find_clean_one_grid(&rgb)
     {
-        return clean_one::classify_clean_one_board(&rgb, &grid);
+        let board = clean_one::classify_clean_one_board(&rgb, &grid)?;
+        let mine_count = mine_count::detect_mine_count(&rgb, &grid, BoardStyle::CleanOne);
+        return Ok(ParsedBoard {
+            board,
+            style: BoardStyle::CleanOne,
+            mine_count,
+        });
     }
 
     let grid = grid::find_grid_by_edges(&rgb).ok_or(MineScribeError::BoardNotFound)?;
     let style = style::classify_grid_style(&rgb, &grid);
-    let (board, _) = classify::classify_grid_board(&rgb, &grid, style)?;
-    Ok(board)
+    let (board, final_grid) = classify::classify_grid_board(&rgb, &grid, style)?;
+    let mine_count = mine_count::detect_mine_count(&rgb, &final_grid, style);
+    Ok(ParsedBoard {
+        board,
+        style,
+        mine_count,
+    })
 }
 
-/// Runs the grid-localization and style-detection stages without requiring classification.
+/// Detects a Minesweeper board inside the provided image.
+pub fn detect_board(image: &DynamicImage) -> Result<Board, MineScribeError> {
+    Ok(parse_board(image)?.board)
+}
+
+/// Runs the grid-localization, style-detection, and mine-counter stages without full classification.
 pub fn analyze_image(image: &DynamicImage) -> DetectionDebug {
     let rgb = image.to_rgb8();
     if clean_one::looks_like_clean_one(&rgb)
         && let Some(grid) = clean_one::find_clean_one_grid(&rgb)
     {
+        let mine_count = mine_count::detect_mine_count(&rgb, &grid, BoardStyle::CleanOne);
         return DetectionDebug {
             grid: Some(grid),
             style: Some(BoardStyle::CleanOne),
+            mine_count,
         };
     }
 
     let grid = grid::find_grid_by_edges(&rgb);
     let style = grid.map(|g| style::classify_grid_style(&rgb, &g));
-    DetectionDebug { grid, style }
+    let mine_count = match (grid, style) {
+        (Some(g), Some(s)) => mine_count::detect_mine_count(&rgb, &g, s),
+        _ => None,
+    };
+    DetectionDebug {
+        grid,
+        style,
+        mine_count,
+    }
 }
 
 /// Draws the detected grid lines and bounding box onto a copy of `image`.

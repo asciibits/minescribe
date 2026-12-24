@@ -94,6 +94,41 @@ fn matches_golden_ascii_outputs() {
 }
 
 #[test]
+fn detects_expected_mine_counts() {
+    let cases = [
+        ("calssic_1.png", Some(4)),
+        ("classic_4.png", Some(7)),
+        ("local.png", Some(99)),
+        ("asciibits_light_all.png", Some(10)),
+        ("asciibits_dark_all.png", Some(10)),
+        ("mso_dark_1.webp", Some(1)),
+        ("mso_dark_all.png", Some(10)),
+        ("mso_dark_hint.png", Some(7)),
+        ("mso_light_all.png", Some(10)),
+        ("win95_browser_7.png", Some(0)),
+        ("random_1.png", Some(1)),
+        ("random_2.jpeg", Some(3)),
+        ("google_1.webp", Some(3)),
+        ("clean_1.jpeg", Some(0)),
+        ("clean_2.webp", Some(46)),
+        ("clean_zoom_green.jpeg", Some(112)),
+        // Cropped / synthetic fixtures with no visible counter header.
+        ("clean_4.jpeg", None),
+        ("synth_classic_light_all.png", None),
+        ("synth_classic_dark_all.png", None),
+    ];
+
+    for (name, expected_count) in cases {
+        let img = image::open(fixture_path(name)).expect("open fixture");
+        let parsed = minescribe_core::parse_image(&img).expect("parse image");
+        assert_eq!(
+            parsed.mine_count, expected_count,
+            "mine_count mismatch for {name}"
+        );
+    }
+}
+
+#[test]
 fn returns_board_not_found_for_non_board_images() {
     let solid = DynamicImage::ImageRgb8(RgbImage::from_pixel(240, 240, Rgb([42, 42, 42])));
     assert!(matches!(
