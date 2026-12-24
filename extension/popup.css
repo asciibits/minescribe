@@ -158,3 +158,49 @@ pre {
   overflow: auto;
   max-height: 280px;
 }
+
+.settings {
+  margin-top: 10px;
+  border: 1px solid #303942;
+  border-radius: 6px;
+  background: #1a2026;
+  font-size: 12px;
+}
+
+.settings summary {
+  padding: 7px 10px;
+  cursor: pointer;
+  color: #c9d1d9;
+  font-weight: 500;
+  user-select: none;
+}
+
+.settings-body {
+  padding: 0 10px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.settings-body label {
+  font-size: 11px;
+  color: #9ba6b2;
+}
+
+.settings-body input[type="url"] {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid #303942;
+  background: #0d1117;
+  color: #e6edf3;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+}
+
+.settings-status {
+  margin: 2px 0 0;
+  font-size: 11px;
+  color: #86efac;
+}

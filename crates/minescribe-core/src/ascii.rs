@@ -24,9 +24,9 @@ impl Default for AsciiOptions {
         Self {
             spaced: false,
             bordered: false,
-            hidden: '#',
-            flagged: 'F',
-            empty: '.',
+            hidden: '.',
+            flagged: 'f',
+            empty: '0',
             mine: '*',
             unknown: '?',
         }
@@ -132,8 +132,8 @@ mod tests {
         )
         .expect("valid dimensions");
 
-        assert_eq!(render_board(&board), ".1F\n2#*");
-        assert_eq!(board.to_string(), ".1F\n2#*");
+        assert_eq!(render_board(&board), "01f\n2.*");
+        assert_eq!(board.to_string(), "01f\n2.*");
     }
 
     #[test]

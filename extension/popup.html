@@ -40,7 +40,28 @@
         <button id="copy-btn">Copy ASCII</button>
         <button id="download-btn">Download .txt</button>
       </div>
+      <div class="actions">
+        <button id="builder-btn" class="primary">Open in Board Builder</button>
+      </div>
     </section>
+
+    <details class="settings">
+      <summary>Board Builder Settings</summary>
+      <div class="settings-body">
+        <label for="builder-url">Base URL</label>
+        <input
+          id="builder-url"
+          type="url"
+          spellcheck="false"
+          placeholder="https://asciibits.github.io/minesweeper/index.html"
+        />
+        <div class="actions">
+          <button id="builder-save-btn">Save</button>
+          <button id="builder-reset-btn">Reset</button>
+        </div>
+        <p id="builder-status" class="settings-status" hidden></p>
+      </div>
+    </details>
 
     <script type="module" src="popup.js"></script>
   </body>

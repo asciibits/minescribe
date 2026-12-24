@@ -92,7 +92,11 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         bordered: cli.bordered,
         ..AsciiOptions::default()
     };
-    let ascii = render_board_with_options(&parsed.board, &options);
+    let body = render_board_with_options(&parsed.board, &options);
+    let ascii = match parsed.mine_count {
+        Some(n) => format!("mines: {n}\n{body}"),
+        None => body,
+    };
 
     if let Some(output_path) = cli.output {
         fs::write(output_path, ascii)?;

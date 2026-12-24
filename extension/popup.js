@@ -10,12 +10,22 @@ const metaDims = document.getElementById("meta-dims");
 const metaStyle = document.getElementById("meta-style");
 const metaMines = document.getElementById("meta-mines");
 const asciiOutput = document.getElementById("ascii-output");
+const DEFAULT_BOARD_BUILDER_URL =
+  "https://asciibits.github.io/minesweeper/index.html";
+const BOARD_BUILDER_URL_KEY = "boardBuilderUrl";
+
 const copyBtn = document.getElementById("copy-btn");
 const downloadBtn = document.getElementById("download-btn");
+const builderBtn = document.getElementById("builder-btn");
+const builderUrlInput = document.getElementById("builder-url");
+const builderSaveBtn = document.getElementById("builder-save-btn");
+const builderResetBtn = document.getElementById("builder-reset-btn");
+const builderStatus = document.getElementById("builder-status");
 
 let activeTab = null;
 let currentDetection = null;
 let currentParsed = null;
+let boardBuilderBaseUrl = DEFAULT_BOARD_BUILDER_URL;
 
 function setStatus(status, label) {
   statusBadge.className = `badge badge-${status}`;
@@ -39,11 +49,12 @@ function clearError() {
 }
 
 function formatAscii(parsed, spaced, bordered) {
-  const { width, height, cells } = parsed;
+  const { width, height, cells, mineCount } = parsed;
   if (!width || !height || !cells) return parsed.ascii || "";
   const innerWidth = spaced ? width * 2 - 1 : width;
   const border = bordered ? `+${"-".repeat(innerWidth + 2)}+` : null;
   const lines = [];
+  if (mineCount != null) lines.push(`mines: ${mineCount}`);
   if (border) lines.push(border);
   for (let r = 0; r < height; r++) {
     const rowSlice = cells.slice(r * width, (r + 1) * width);
@@ -215,4 +226,86 @@ document.addEventListener("paste", (e) => {
   }
 });
 
+function buildBoardBuilderUrl(baseUrl, parsed) {
+  const url = new URL(baseUrl);
+  url.searchParams.delete("ascii");
+
+  const rows = [];
+  if (parsed.mineCount != null) {
+    rows.push(`mines:${parsed.mineCount}`);
+  }
+  const { width, height, cells } = parsed;
+  for (let r = 0; r < height; r++) {
+    rows.push(cells.slice(r * width, (r + 1) * width));
+  }
+
+  // Keep `/`, `:`, and `?` unencoded in the query value per RFC 3986 for compactness.
+  const payload = rows
+    .map((seg) =>
+      encodeURIComponent(seg).replaceAll("%3A", ":").replaceAll("%3F", "?")
+    )
+    .join("/");
+  const sep = url.search ? "&" : "?";
+  url.search = `${url.search}${sep}ascii=${payload}`;
+  return url.toString();
+}
+
+function showBuilderStatus(msg, isError = false) {
+  builderStatus.textContent = msg;
+  builderStatus.style.color = isError ? "#fca5a5" : "#86efac";
+  builderStatus.hidden = false;
+  setTimeout(() => {
+    builderStatus.hidden = true;
+  }, 1800);
+}
+
+async function loadBoardBuilderUrl() {
+  try {
+    const stored = await chrome.storage.sync.get([BOARD_BUILDER_URL_KEY]);
+    const saved = (stored?.[BOARD_BUILDER_URL_KEY] || "").trim();
+    boardBuilderBaseUrl = saved || DEFAULT_BOARD_BUILDER_URL;
+  } catch (_err) {
+    boardBuilderBaseUrl = DEFAULT_BOARD_BUILDER_URL;
+  }
+  builderUrlInput.value = boardBuilderBaseUrl;
+}
+
+builderBtn.addEventListener("click", () => {
+  if (!currentParsed) return;
+  clearError();
+  try {
+    const url = buildBoardBuilderUrl(boardBuilderBaseUrl, currentParsed);
+    chrome.tabs.create({ url });
+  } catch (err) {
+    showError(
+      `Invalid Board Builder URL: ${err instanceof Error ? err.message : String(err)}`
+    );
+  }
+});
+
+builderSaveBtn.addEventListener("click", async () => {
+  const raw = builderUrlInput.value.trim();
+  if (!raw) {
+    showBuilderStatus("Enter a valid URL (or click Reset).", true);
+    return;
+  }
+  try {
+    new URL(raw);
+  } catch (_err) {
+    showBuilderStatus("Invalid URL.", true);
+    return;
+  }
+  boardBuilderBaseUrl = raw;
+  await chrome.storage.sync.set({ [BOARD_BUILDER_URL_KEY]: raw });
+  showBuilderStatus("Saved.");
+});
+
+builderResetBtn.addEventListener("click", async () => {
+  boardBuilderBaseUrl = DEFAULT_BOARD_BUILDER_URL;
+  builderUrlInput.value = DEFAULT_BOARD_BUILDER_URL;
+  await chrome.storage.sync.remove([BOARD_BUILDER_URL_KEY]);
+  showBuilderStatus("Reset to default.");
+});
+
+loadBoardBuilderUrl();
 scanActiveTab();

@@ -114,13 +114,23 @@ pub fn probe_image_bytes(bytes: &[u8]) -> Result<ProbeResult, JsValue> {
     })
 }
 
+fn with_mine_header(body: String, mine_count: Option<i32>) -> String {
+    match mine_count {
+        Some(n) => format!("mines: {n}\n{body}"),
+        None => body,
+    }
+}
+
 /// Decodes raw image bytes (PNG, JPEG, or WebP) and returns structured board metadata
 /// including dimensions, detected style, optional mine count, ASCII output, and flat cells.
 #[wasm_bindgen]
 pub fn parse_image_bytes(bytes: &[u8]) -> Result<ParsedBoard, JsValue> {
     let parsed = minescribe_core::parse_image_bytes(bytes)
         .map_err(|err| JsValue::from_str(&err.to_string()))?;
-    let ascii = minescribe_core::render_board(&parsed.board);
+    let ascii = with_mine_header(
+        minescribe_core::render_board(&parsed.board),
+        parsed.mine_count,
+    );
     let cells: String = parsed
         .board
         .rows()
@@ -142,8 +152,12 @@ pub fn parse_image_bytes(bytes: &[u8]) -> Result<ParsedBoard, JsValue> {
 /// and returns its ASCII representation using default options.
 #[wasm_bindgen]
 pub fn transcribe_image_bytes(bytes: &[u8]) -> Result<String, JsValue> {
-    minescribe_core::transcribe_image_bytes(bytes)
-        .map_err(|err| JsValue::from_str(&err.to_string()))
+    let parsed = minescribe_core::parse_image_bytes(bytes)
+        .map_err(|err| JsValue::from_str(&err.to_string()))?;
+    Ok(with_mine_header(
+        minescribe_core::render_board(&parsed.board),
+        parsed.mine_count,
+    ))
 }
 
 /// Decodes raw image bytes (PNG, JPEG, or WebP) and renders the board using formatting options.
@@ -160,7 +174,10 @@ pub fn transcribe_image_bytes_with_options(
         bordered,
         ..AsciiOptions::default()
     };
-    Ok(render_board_with_options(&parsed.board, &options))
+    Ok(with_mine_header(
+        render_board_with_options(&parsed.board, &options),
+        parsed.mine_count,
+    ))
 }
 
 #[cfg(test)]
