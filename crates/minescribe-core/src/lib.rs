@@ -9,6 +9,7 @@ pub use ascii::render_board;
 pub use board::{Board, Cell};
 pub use detect::detect_board;
 pub use error::MineScribeError;
+pub use image;
 
 /// Decodes raw image bytes (PNG, JPEG, or WebP), detects a Minesweeper board,
 /// and renders it as ASCII text.

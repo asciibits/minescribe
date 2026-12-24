@@ -1,0 +1,99 @@
+use std::fs;
+use std::path::PathBuf;
+
+use minescribe_core::MineScribeError;
+use minescribe_core::detect::{BoardStyle, analyze_image, detect_board};
+use minescribe_core::image::{DynamicImage, Rgb, RgbImage};
+
+fn fixture_path(name: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures")
+        .join(name)
+}
+
+#[test]
+fn detects_expected_styles_and_dimensions() {
+    let cases = [
+        ("calssic_1.png", BoardStyle::ClassicLight, 30, 16),
+        ("classic_4.png", BoardStyle::ClassicLight, 30, 16),
+        ("local.png", BoardStyle::ClassicDark, 30, 16),
+        ("mso_dark_1.webp", BoardStyle::ClassicDark, 16, 16),
+        ("google_1.webp", BoardStyle::Google, 13, 27),
+        ("random_1.png", BoardStyle::ClassicLight, 14, 14),
+        ("clean_1.jpeg", BoardStyle::CleanOne, 18, 31),
+        ("clean_2.webp", BoardStyle::CleanOne, 17, 32),
+        ("clean_4.jpeg", BoardStyle::CleanOne, 18, 22),
+    ];
+
+    for (name, expected_style, expected_w, expected_h) in cases {
+        let img = image::open(fixture_path(name)).expect("open fixture");
+        let debug = analyze_image(&img);
+        assert_eq!(
+            debug.style,
+            Some(expected_style),
+            "style mismatch for {name}"
+        );
+        let board = detect_board(&img).expect("detect board");
+        assert_eq!(
+            (board.width(), board.height()),
+            (expected_w, expected_h),
+            "dimension mismatch for {name}"
+        );
+    }
+}
+
+#[test]
+fn matches_golden_ascii_outputs() {
+    let cases = [
+        ("classic_4.png", "classic_4.txt"),
+        ("local.png", "local.txt"),
+        ("google_1.webp", "google_1.txt"),
+        ("mso_dark_1.webp", "mso_dark_1.txt"),
+        ("random_1.png", "random_1.txt"),
+        ("clean_1.jpeg", "clean_1.txt"),
+        ("clean_2.webp", "clean_2.txt"),
+        ("clean_4.jpeg", "clean_4.txt"),
+    ];
+
+    for (img_name, golden_name) in cases {
+        let img = image::open(fixture_path(img_name)).expect("open fixture");
+        let board = detect_board(&img).expect("detect board");
+        let expected = fs::read_to_string(fixture_path(golden_name)).expect("read golden file");
+        assert_eq!(
+            board.to_string(),
+            expected.trim_end_matches('\n'),
+            "ASCII mismatch for {img_name}"
+        );
+    }
+}
+
+#[test]
+fn returns_board_not_found_for_non_board_images() {
+    let solid = DynamicImage::ImageRgb8(RgbImage::from_pixel(240, 240, Rgb([42, 42, 42])));
+    assert!(matches!(
+        detect_board(&solid),
+        Err(MineScribeError::BoardNotFound)
+    ));
+
+    let tiny = DynamicImage::ImageRgb8(RgbImage::from_pixel(10, 10, Rgb([255, 255, 255])));
+    assert!(matches!(
+        detect_board(&tiny),
+        Err(MineScribeError::BoardNotFound)
+    ));
+
+    // Deterministic pseudo-random noise image (no periodic grid or digits).
+    let mut state: u32 = 0x1234_5678;
+    let mut next_u8 = || {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        (state & 0xFF) as u8
+    };
+    let noise = DynamicImage::ImageRgb8(RgbImage::from_fn(180, 180, |_, _| {
+        Rgb([next_u8(), next_u8(), next_u8()])
+    }));
+    assert!(matches!(
+        detect_board(&noise),
+        Err(MineScribeError::BoardNotFound)
+    ));
+}
