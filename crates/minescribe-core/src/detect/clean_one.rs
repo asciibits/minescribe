@@ -294,12 +294,14 @@ fn classify_pixel_vs_bg(p: [u8; 3], bg: [u8; 3]) -> TileKind {
     }
     let s = sat(p);
     let l = luma(p);
-    // Grey/slate flagged tiles are low-to-moderate saturation and mid-low luminance.
-    if s < 32 && (45.0..=170.0).contains(&l) {
+    // Grey/slate flagged tiles are low-to-moderate saturation (allowing slate-tinted themes
+    // like `clean_4.jpeg`) and brighter than dark muted header bars (like [27, 58, 27], lum 45).
+    if s < 32 && (58.0..=170.0).contains(&l) {
         return TileKind::FlagGray;
     }
-    // Large colorful hidden regions (orange, cyan, green, etc.) are noticeably saturated.
-    if s >= 38 && l >= 45.0 {
+    // Large colorful hidden regions (orange, cyan, green, etc.) are noticeably brighter and
+    // more saturated than muted dark header bars (e.g. `clean_zoom_green.jpeg`'s [27, 58, 27]).
+    if s >= 45 && l >= 60.0 {
         return TileKind::HiddenColor;
     }
     TileKind::Other
@@ -776,14 +778,18 @@ pub fn classify_clean_one_board(rgb: &RgbImage, grid: &Grid) -> Result<Board, Mi
     let mut row_end = grid.rows;
     let is_sparse_chrome_row = |row: usize| -> bool {
         let mut flags = 0usize;
+        let mut hidden = 0usize;
+        let mut unknowns = 0usize;
         for col in 0..grid.cols {
             match cells[row * grid.cols + col] {
-                Cell::Number(_) | Cell::Hidden => return false,
+                Cell::Number(_) => return false,
+                Cell::Hidden => hidden += 1,
                 Cell::Flagged => flags += 1,
-                Cell::Empty | Cell::Mine | Cell::Unknown => {}
+                Cell::Unknown => unknowns += 1,
+                Cell::Empty | Cell::Mine => {}
             }
         }
-        flags <= 3
+        (hidden == 0 && flags <= 3) || (hidden <= 1 && flags == 0 && unknowns >= 2)
     };
     while row_start < row_end && is_sparse_chrome_row(row_start) {
         row_start += 1;

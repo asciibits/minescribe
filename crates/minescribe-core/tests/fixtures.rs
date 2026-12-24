@@ -18,6 +18,8 @@ fn detects_expected_styles_and_dimensions() {
         ("classic_4.png", BoardStyle::ClassicLight, 30, 16),
         ("local.png", BoardStyle::ClassicDark, 30, 16),
         ("mso_dark_1.webp", BoardStyle::ClassicDark, 16, 16),
+        ("mso_dark_hint.png", BoardStyle::ClassicDark, 30, 20),
+        ("win95_browser_7.png", BoardStyle::ClassicLight, 16, 16),
         ("mso_light_all.png", BoardStyle::ClassicLight, 9, 9),
         ("mso_dark_all.png", BoardStyle::ClassicDark, 9, 9),
         ("asciibits_light_all.png", BoardStyle::ClassicLight, 9, 9),
@@ -28,6 +30,7 @@ fn detects_expected_styles_and_dimensions() {
         ("clean_1.jpeg", BoardStyle::CleanOne, 18, 31),
         ("clean_2.webp", BoardStyle::CleanOne, 17, 32),
         ("clean_4.jpeg", BoardStyle::CleanOne, 18, 22),
+        ("clean_zoom_green.jpeg", BoardStyle::CleanOne, 12, 21),
         (
             "synth_classic_light_all.png",
             BoardStyle::ClassicLight,
@@ -62,6 +65,8 @@ fn matches_golden_ascii_outputs() {
         ("local.png", "local.txt"),
         ("google_1.webp", "google_1.txt"),
         ("mso_dark_1.webp", "mso_dark_1.txt"),
+        ("mso_dark_hint.png", "mso_dark_hint.txt"),
+        ("win95_browser_7.png", "win95_browser_7.txt"),
         ("mso_light_all.png", "mso_light_all.txt"),
         ("mso_dark_all.png", "mso_dark_all.txt"),
         ("asciibits_light_all.png", "asciibits_light_all.txt"),
@@ -71,6 +76,7 @@ fn matches_golden_ascii_outputs() {
         ("clean_1.jpeg", "clean_1.txt"),
         ("clean_2.webp", "clean_2.txt"),
         ("clean_4.jpeg", "clean_4.txt"),
+        ("clean_zoom_green.jpeg", "clean_zoom_green.txt"),
         ("synth_classic_light_all.png", "synth_classic_light_all.txt"),
         ("synth_classic_dark_all.png", "synth_classic_dark_all.txt"),
     ];

@@ -224,8 +224,10 @@ fn classify_classic_number(fg: [u8; 3], dark_mode: bool) -> Cell {
         return Cell::Number(5);
     }
 
-    // Cyan / Teal -> 6 (green and blue nearly equal; sky-blue `1` in dark mode has b > g + 30).
-    if gi > ri + 30 && bi > ri + 30 && (gi - bi).abs() < 30 {
+    // Cyan / Teal -> 6. In dark mode `6` has nearly equal green and blue (e.g., [102, 204, 204]),
+    // whereas cyan-blue `1` (including on blue hint highlights: [140, 231, 255]) has b > g + 18.
+    let teal_tol = if dark_mode { 18 } else { 30 };
+    if gi > ri + 30 && bi > ri + 30 && (gi - bi).abs() < teal_tol {
         return Cell::Number(6);
     }
 
