@@ -19,6 +19,12 @@ fn detects_expected_styles_and_dimensions() {
         ("local.png", BoardStyle::ClassicDark, 30, 16),
         ("mso_dark_1.webp", BoardStyle::ClassicDark, 16, 16),
         ("mso_dark_hint.png", BoardStyle::ClassicDark, 30, 20),
+        (
+            "mso_dark_missing_right_edge.webp",
+            BoardStyle::ClassicDark,
+            13,
+            16,
+        ),
         ("large_mso_dark.png", BoardStyle::ClassicDark, 60, 46),
         ("win95_browser_7.png", BoardStyle::ClassicLight, 16, 16),
         ("mso_light_all.png", BoardStyle::ClassicLight, 9, 9),
@@ -31,16 +37,16 @@ fn detects_expected_styles_and_dimensions() {
         ("random_dark_1.webp", BoardStyle::ClassicDark, 13, 24),
         ("random_dark_2.webp", BoardStyle::ClassicDark, 20, 20),
         ("clean_1.jpeg", BoardStyle::CleanOne, 18, 31),
-        ("clean_2.webp", BoardStyle::CleanOne, 17, 32),
-        ("clean_4.jpeg", BoardStyle::CleanOne, 18, 22),
+        ("clean_2.webp", BoardStyle::CleanOne, 18, 32),
+        ("clean_4.jpeg", BoardStyle::CleanOne, 20, 23),
         ("clean_zoom_green.jpeg", BoardStyle::CleanOne, 12, 21),
         (
             "synth_classic_light_all.png",
             BoardStyle::ClassicLight,
             10,
-            8,
+            9,
         ),
-        ("synth_classic_dark_all.png", BoardStyle::ClassicDark, 10, 8),
+        ("synth_classic_dark_all.png", BoardStyle::ClassicDark, 10, 9),
     ];
 
     for (name, expected_style, expected_w, expected_h) in cases {
@@ -69,6 +75,10 @@ fn matches_golden_ascii_outputs() {
         ("google_1.webp", "google_1.txt"),
         ("mso_dark_1.webp", "mso_dark_1.txt"),
         ("mso_dark_hint.png", "mso_dark_hint.txt"),
+        (
+            "mso_dark_missing_right_edge.webp",
+            "mso_dark_missing_right_edge.txt",
+        ),
         ("large_mso_dark.png", "large_mso_dark.txt"),
         ("win95_browser_7.png", "win95_browser_7.txt"),
         ("mso_light_all.png", "mso_light_all.txt"),
@@ -110,6 +120,7 @@ fn detects_expected_mine_counts() {
         ("mso_dark_1.webp", Some(1)),
         ("mso_dark_all.png", Some(10)),
         ("mso_dark_hint.png", Some(7)),
+        ("mso_dark_missing_right_edge.webp", Some(4)),
         ("large_mso_dark.png", Some(159)),
         ("mso_light_all.png", Some(10)),
         ("win95_browser_7.png", Some(0)),

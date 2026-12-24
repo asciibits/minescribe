@@ -7,7 +7,7 @@ pub mod style;
 
 use image::{DynamicImage, Rgb, RgbImage};
 
-use crate::board::Board;
+use crate::board::{Board, Cell};
 use crate::error::MineScribeError;
 pub use grid::Grid;
 pub use style::BoardStyle;
@@ -29,6 +29,84 @@ pub struct DetectionDebug {
     pub mine_count: Option<i32>,
 }
 
+fn is_mine_capable(cell: Cell) -> bool {
+    matches!(
+        cell,
+        Cell::Hidden | Cell::Flagged | Cell::Mine | Cell::Unknown
+    )
+}
+
+fn count_mine_capable_neighbors(board: &Board, row: usize, col: usize) -> u8 {
+    let mut count = 0u8;
+    let r0 = row.saturating_sub(1);
+    let r1 = (row + 1).min(board.height() - 1);
+    let c0 = col.saturating_sub(1);
+    let c1 = (col + 1).min(board.width() - 1);
+    for nr in r0..=r1 {
+        for nc in c0..=c1 {
+            if (nr != row || nc != col) && board.get(nr, nc).is_some_and(is_mine_capable) {
+                count += 1;
+            }
+        }
+    }
+    count
+}
+
+fn has_starved_number_on_row(board: &Board, row: usize) -> bool {
+    (0..board.width()).any(|col| {
+        matches!(board.get(row, col), Some(Cell::Number(n)) if count_mine_capable_neighbors(board, row, col) < n)
+    })
+}
+
+fn has_starved_number_on_col(board: &Board, col: usize) -> bool {
+    (0..board.height()).any(|row| {
+        matches!(board.get(row, col), Some(Cell::Number(n)) if count_mine_capable_neighbors(board, row, col) < n)
+    })
+}
+
+/// Inserts a row or column of `Cell::Hidden` (`.` in solver spec) along any board edge
+/// that both touches the image boundary and contains a number with too few in-bounds
+/// mine-capable neighbors (indicating the screenshot cropped off part of the board).
+fn pad_cropped_edges(
+    board: Board,
+    grid: &Grid,
+    img_w: u32,
+    img_h: u32,
+) -> Result<Board, MineScribeError> {
+    let w = board.width();
+    let h = board.height();
+    if w == 0 || h == 0 {
+        return Ok(board);
+    }
+
+    let pad_top = grid.y0 <= grid.cell_h && has_starved_number_on_row(&board, 0);
+    let pad_bottom = grid.row_y(grid.rows) >= img_h as f64 - grid.cell_h
+        && has_starved_number_on_row(&board, h - 1);
+    let pad_left = grid.x0 <= grid.cell_w && has_starved_number_on_col(&board, 0);
+    let pad_right = grid.col_x(grid.cols) >= img_w as f64 - grid.cell_w
+        && has_starved_number_on_col(&board, w - 1);
+
+    if !pad_top && !pad_bottom && !pad_left && !pad_right {
+        return Ok(board);
+    }
+
+    let new_w = w + usize::from(pad_left) + usize::from(pad_right);
+    let new_h = h + usize::from(pad_top) + usize::from(pad_bottom);
+    let mut cells = vec![Cell::Hidden; new_w * new_h];
+    let r_off = usize::from(pad_top);
+    let c_off = usize::from(pad_left);
+
+    for r in 0..h {
+        for c in 0..w {
+            if let Some(cell) = board.get(r, c) {
+                cells[(r + r_off) * new_w + (c + c_off)] = cell;
+            }
+        }
+    }
+
+    Board::new(new_w, new_h, cells)
+}
+
 /// Parses a Minesweeper board image into structured board contents, style, and optional mine count.
 pub fn parse_board(image: &DynamicImage) -> Result<ParsedBoard, MineScribeError> {
     let rgb = image.to_rgb8();
@@ -36,6 +114,7 @@ pub fn parse_board(image: &DynamicImage) -> Result<ParsedBoard, MineScribeError>
         && let Some(grid) = clean_one::find_clean_one_grid(&rgb)
     {
         let board = clean_one::classify_clean_one_board(&rgb, &grid)?;
+        let board = pad_cropped_edges(board, &grid, rgb.width(), rgb.height())?;
         let mine_count = mine_count::detect_mine_count(&rgb, &grid, BoardStyle::CleanOne);
         return Ok(ParsedBoard {
             board,
@@ -47,6 +126,7 @@ pub fn parse_board(image: &DynamicImage) -> Result<ParsedBoard, MineScribeError>
     let grid = grid::find_grid_by_edges(&rgb).ok_or(MineScribeError::BoardNotFound)?;
     let style = style::classify_grid_style(&rgb, &grid);
     let (board, final_grid) = classify::classify_grid_board(&rgb, &grid, style)?;
+    let board = pad_cropped_edges(board, &final_grid, rgb.width(), rgb.height())?;
     let mine_count = mine_count::detect_mine_count(&rgb, &final_grid, style);
     Ok(ParsedBoard {
         board,
@@ -125,4 +205,61 @@ pub fn render_grid_overlay(image: &DynamicImage, grid: &Grid) -> RgbImage {
     }
 
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pads_only_cropped_starved_edges() {
+        // 3x2 board touching left and top edges of a 200x200 image.
+        // Cell (0,0) is `4` with only 1 mine-capable neighbor (top & left are starved).
+        let board = Board::new(
+            3,
+            2,
+            vec![
+                Cell::Number(4),
+                Cell::Empty,
+                Cell::Empty,
+                Cell::Hidden,
+                Cell::Empty,
+                Cell::Empty,
+            ],
+        )
+        .unwrap();
+        let grid = Grid {
+            x0: 0.0,
+            y0: 0.0,
+            cell_w: 20.0,
+            cell_h: 20.0,
+            cols: 3,
+            rows: 2,
+            line_contrast: 3.0,
+        };
+        let padded = pad_cropped_edges(board, &grid, 200, 200).unwrap();
+        assert_eq!((padded.width(), padded.height()), (4, 3));
+        assert_eq!(padded.to_string(), "....\n.400\n..00");
+    }
+
+    #[test]
+    fn does_not_pad_valid_edge_away_from_boundary() {
+        let board = Board::new(
+            2,
+            2,
+            vec![Cell::Number(4), Cell::Empty, Cell::Empty, Cell::Empty],
+        )
+        .unwrap();
+        let grid = Grid {
+            x0: 50.0,
+            y0: 50.0,
+            cell_w: 20.0,
+            cell_h: 20.0,
+            cols: 2,
+            rows: 2,
+            line_contrast: 3.0,
+        };
+        let out = pad_cropped_edges(board.clone(), &grid, 200, 200).unwrap();
+        assert_eq!(out, board);
+    }
 }
