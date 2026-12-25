@@ -189,6 +189,46 @@ pub fn parse_board_with_confidence(
         && let Some(grid) = clean_one::find_clean_one_grid(&rgb)
     {
         let (board, estimates) = clean_one::classify_clean_one_board_with_confidence(&rgb, &grid)?;
+        // Trim a leading Clean One header row (lone mine-count digit cluster) + empty spacer
+        // row so `final_grid.y0` aligns to the board and the header mine counter is visible.
+        let (board, estimates, grid) = {
+            let w = board.width();
+            let h = board.height();
+            let mut drop_top = 0usize;
+            if h >= 6 {
+                let row0_hidden = (0..w)
+                    .filter(|&c| board.get(0, c) == Some(Cell::Hidden))
+                    .count();
+                let row0_flags = (0..w)
+                    .filter(|&c| board.get(0, c) == Some(Cell::Flagged))
+                    .count();
+                let row0_digits = (0..w)
+                    .filter(|&c| matches!(board.get(0, c), Some(Cell::Number(_))))
+                    .count();
+                let row1_all_empty = (0..w).all(|c| board.get(1, c) == Some(Cell::Empty));
+                if row0_hidden == 0 && row0_flags == 0 && row0_digits <= 4 && row1_all_empty {
+                    drop_top = 2;
+                    while drop_top + 1 < h
+                        && (0..w).all(|c| board.get(drop_top, c) == Some(Cell::Empty))
+                    {
+                        drop_top += 1;
+                    }
+                }
+            }
+            if drop_top > 0 && h - drop_top >= 4 {
+                let new_h = h - drop_top;
+                let new_est = estimates[drop_top * w..].to_vec();
+                let new_cells: Vec<Cell> = new_est.iter().map(|e| e.cell).collect();
+                let new_grid = Grid {
+                    y0: grid.row_y(drop_top),
+                    rows: new_h,
+                    ..grid
+                };
+                (Board::new(w, new_h, new_cells)?, new_est, new_grid)
+            } else {
+                (board, estimates, grid)
+            }
+        };
         let (board, estimates) =
             pad_cropped_edges(board, estimates, &grid, rgb.width(), rgb.height())?;
         let mine_count = mine_count::detect_mine_count(&rgb, &grid, BoardStyle::CleanOne);

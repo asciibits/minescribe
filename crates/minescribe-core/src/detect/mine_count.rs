@@ -625,9 +625,29 @@ fn parse_google_mine_count(rgb: &RgbImage, grid: &Grid) -> Option<i32> {
     if y_lim < 30 {
         return None;
     }
-    let flags = find_components(rgb, 0, 0, rgb.width(), y_lim, 120, |p| {
+    let mut raw_flags = find_components(rgb, 0, 0, rgb.width(), y_lim, 120, |p| {
         p[0] > 180 && p[0] as i32 > p[1] as i32 + 80 && p[0] as i32 > p[2] as i32 + 80
     });
+    // Sort top-to-bottom so each flag triangle precedes its detached lower pole/base.
+    raw_flags.sort_by_key(|(r, _)| r.y0);
+    // Merge smaller red bases/poles directly beneath a flag triangle (e.g. Google blue theme
+    // where an orange pole splits the bright-red triangle from its red base).
+    let mut flags: Vec<(Rect, usize)> = Vec::with_capacity(raw_flags.len());
+    for (r, area) in raw_flags {
+        if let Some((parent, p_area)) = flags.iter_mut().find(|(p, _)| {
+            let h_overlap = r.x0 <= p.x1.saturating_add(12) && r.x1.saturating_add(12) >= p.x0;
+            let below = r.y0 >= p.y0 && r.y0 <= p.y1.saturating_add((p.h() as f64 * 1.3) as u32);
+            h_overlap && below
+        }) {
+            parent.x0 = parent.x0.min(r.x0);
+            parent.y0 = parent.y0.min(r.y0);
+            parent.x1 = parent.x1.max(r.x1);
+            parent.y1 = parent.y1.max(r.y1);
+            *p_area += area;
+        } else {
+            flags.push((r, area));
+        }
+    }
     for (icon, _) in flags {
         let aspect = icon.w() as f64 / icon.h().max(1) as f64;
         if !(0.6..=1.4).contains(&aspect) || icon.h() < 24 {

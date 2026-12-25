@@ -31,6 +31,12 @@ fn detects_expected_styles_and_dimensions() {
         ("mso_light_full.webp", BoardStyle::ClassicLight, 30, 16),
         ("mso_light_replay.png", BoardStyle::ClassicLight, 16, 16),
         (
+            "classic_dark_rounded_gradient.png",
+            BoardStyle::ClassicDark,
+            46,
+            21,
+        ),
+        (
             "classic_dark_tinted_mono_flags.jpeg",
             BoardStyle::ClassicDark,
             10,
@@ -92,6 +98,10 @@ fn matches_golden_ascii_outputs() {
         ("mso_light_all.png", "mso_light_all.txt"),
         ("mso_light_full.webp", "mso_light_full.txt"),
         ("mso_light_replay.png", "mso_light_replay.txt"),
+        (
+            "classic_dark_rounded_gradient.png",
+            "classic_dark_rounded_gradient.txt",
+        ),
         (
             "classic_dark_tinted_mono_flags.jpeg",
             "classic_dark_tinted_mono_flags.txt",

@@ -575,11 +575,7 @@ fn sample_glyph_8x12(
 fn classify_glyph(rgb: &RgbImage, comp: &Component, thresh: f64) -> CellEstimate {
     let aspect = comp.h() as f64 / comp.w() as f64;
     let sample = sample_glyph_8x12(rgb, comp, thresh);
-    match crate::detect::glyph::match_templates_with_scores(
-        &sample,
-        aspect,
-        &crate::detect::glyph::SANS_TEMPLATES,
-    ) {
+    match crate::detect::glyph::match_clean_one_sample(&sample, aspect) {
         Some((cell, score, _, all_scores)) if score >= 0.35 => {
             CellEstimate::from_scores(cell, &all_scores, 0.14, 0.03, 4)
         }

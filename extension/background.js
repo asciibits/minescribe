@@ -189,10 +189,12 @@ async function captureAndParseTab(tabId, windowId, cropRect, imgSrc) {
 }
 
 chrome.runtime.onInstalled.addListener(() => {
-  chrome.contextMenus.create({
-    id: "minescribe-parse-image",
-    title: "Parse image with MineScribe",
-    contexts: ["image"],
+  chrome.contextMenus.removeAll(() => {
+    chrome.contextMenus.create({
+      id: "minescribe-parse-image",
+      title: "Parse image with MineScribe",
+      contexts: ["image"],
+    });
   });
 });
 

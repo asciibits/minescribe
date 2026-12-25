@@ -265,6 +265,135 @@ fn classify_classic_number(fg: [u8; 3], dark_mode: bool) -> Cell {
     Cell::Unknown
 }
 
+/// Checks whether a glyph's upper half and lower half have strongly distinct foreground colors
+/// (e.g., any colored flag pennant over a dark pole/base, independent of flag hue or JPEG bleed).
+fn has_two_tone_vertical_split(
+    rgb: &RgbImage,
+    x: u32,
+    y: u32,
+    w: u32,
+    h: u32,
+    bg: [u8; 3],
+    min_dist: f64,
+) -> bool {
+    if w < 4 || h < 6 {
+        return false;
+    }
+    let md2 = min_dist * min_dist;
+    let mid = y + h / 2;
+    let mut top = [0.0f64; 3];
+    let mut top_n = 0usize;
+    let mut bot = [0.0f64; 3];
+    let mut bot_n = 0usize;
+    for py in y..y + h {
+        for px in x..x + w {
+            let p = rgb.get_pixel(px, py).0;
+            if color_dist_sq(p, bg) >= md2 {
+                if py < mid {
+                    top[0] += p[0] as f64;
+                    top[1] += p[1] as f64;
+                    top[2] += p[2] as f64;
+                    top_n += 1;
+                } else {
+                    bot[0] += p[0] as f64;
+                    bot[1] += p[1] as f64;
+                    bot[2] += p[2] as f64;
+                    bot_n += 1;
+                }
+            }
+        }
+    }
+    if top_n < 4 || bot_n < 4 {
+        return false;
+    }
+    let t = [
+        top[0] / top_n as f64,
+        top[1] / top_n as f64,
+        top[2] / top_n as f64,
+    ];
+    let b = [
+        bot[0] / bot_n as f64,
+        bot[1] / bot_n as f64,
+        bot[2] / bot_n as f64,
+    ];
+    let dr = t[0] - b[0];
+    let dg = t[1] - b[1];
+    let db = t[2] - b[2];
+    dr * dr + dg * dg + db * db >= 65.0 * 65.0
+}
+
+const SHAPE_CONFIDENT_NCC: f32 = 0.74;
+const COLOR_TIEBREAK_SAT_MIN: i32 = 55;
+const COLOR_TIEBREAK_BONUS: f32 = 0.18;
+const MINE_SAT_PENALTY: f32 = 0.12;
+
+/// Fuses shape NCC scores with a calibrated chromatic prior when (and only when)
+/// shape confidence is below [`SHAPE_CONFIDENT_NCC`] and the glyph is strongly saturated.
+///
+/// High-confidence shapes (`>= 0.74`) and low-saturation/monochrome glyphs (`sat < 55`)
+/// are decided by shape alone; moderate/low-confidence chromatic glyphs get a boost for
+/// the color-consistent class and a penalty against achromatic `Cell::Mine`.
+fn fuse_shape_and_color(
+    shape_cell: Cell,
+    best_score: f32,
+    all_scores: &[(Cell, f32)],
+    fg_mean: [u8; 3],
+    color_cell: Cell,
+) -> (Cell, Vec<(Cell, f32)>) {
+    let sat = fg_mean[0].max(fg_mean[1]).max(fg_mean[2]) as i32
+        - fg_mean[0].min(fg_mean[1]).min(fg_mean[2]) as i32;
+    if best_score >= SHAPE_CONFIDENT_NCC
+        || sat < COLOR_TIEBREAK_SAT_MIN
+        || color_cell == Cell::Unknown
+    {
+        return (shape_cell, all_scores.to_vec());
+    }
+
+    let mut fused: Vec<(Cell, f32)> = all_scores
+        .iter()
+        .map(|&(cell, score)| {
+            let mut adj = score;
+            if cell == color_cell {
+                adj += COLOR_TIEBREAK_BONUS;
+            } else if cell == Cell::Mine {
+                adj -= MINE_SAT_PENALTY;
+            }
+            (cell, adj.clamp(-1.0, 1.0))
+        })
+        .collect();
+    fused.sort_by(|a, b| b.1.total_cmp(&a.1));
+    let winner = fused.first().map_or(shape_cell, |&(c, _)| c);
+    (winner, fused)
+}
+
+/// Classifies a Google Minesweeper digit from foreground RGB mean as a secondary prior.
+fn classify_google_number_by_color(fg_mean: [u8; 3]) -> Cell {
+    let [fr, fg, fb] = fg_mean;
+    let ri = fr as i32;
+    let gi = fg as i32;
+    let bi = fb as i32;
+
+    if ri > gi + 15 && gi > bi + 35 {
+        Cell::Number(5)
+    } else if ri > gi + 40 && ri > bi + 40 {
+        Cell::Number(3)
+    } else if ri > gi + 15 && bi > gi + 15 {
+        Cell::Number(4)
+    } else if gi > ri + 12 && gi > bi + 15 {
+        Cell::Number(2)
+    } else if bi > ri + 25 && bi > gi + 10 {
+        Cell::Number(1)
+    } else if gi > ri + 20 && bi > ri + 20 {
+        Cell::Number(6)
+    } else if luma(fg_mean) < 90.0 {
+        Cell::Number(7)
+    } else if (ri - gi).abs() < 25 && (gi - bi).abs() < 25 {
+        Cell::Number(8)
+    } else {
+        Cell::Unknown
+    }
+}
+
 /// Temperature used to convert raw NCC similarity scores into heuristic probabilities.
 const SHAPE_SOFTMAX_TEMP: f32 = 0.14;
 const SHAPE_MIN_PROB: f32 = 0.03;
@@ -341,25 +470,47 @@ fn classify_classic_cell(
         return CellEstimate::single(Cell::Mine, 0.96);
     }
 
-    // Shape-first classification: match the normalized 8x12 foreground glyph against
-    // classic templates before falling back to color rules (handles arbitrary themes,
-    // muted coral `3`, hint-tinted backgrounds, and dark-mode `7`/`8` inversions).
-    // Use the wider 0.10 inset so oversized mobile digits (e.g., `random_2.jpeg`) keep
-    // their top/bottom strokes unclipped.
-    if let Some((shape_cell, score, margin, all_scores)) =
-        crate::detect::glyph::classify_classic_shape_with_scores(rgb, bx, by, bw, bh, bg, min_dist)
-        && (score >= 0.72 || (score >= 0.58 && margin >= 0.12))
+    let color_cell = classify_classic_number(fg_mean, dark_mode);
+
+    // Shape-first classification: match the normalized soft 8x12 foreground glyph against
+    // classic + sans digit prototypes before falling back to color rules (handles arbitrary
+    // themes, muted coral `3`, hint-tinted backgrounds, JPEG blur, and dark-mode inversions).
+    // Also check horizontally-mirrorable flag silhouettes when the glyph is two-tone (colored
+    // head over dark pole/base) or sits on a bright dark-mode tile, so classic flags missed by
+    // `is_raised_bevel` never collapse into `5`/`7`, while uniform-color `1`s stay `1`.
+    // When shape confidence is below `SHAPE_CONFIDENT_NCC`, use strongly saturated color
+    // as a calibrated tie-breaker rather than throwing shape away at a hard threshold.
+    if let Some(((shape_cell, score, margin, all_scores), sample, aspect)) =
+        crate::detect::glyph::classify_classic_shape_multi(rgb, bx, by, bw, bh, bg, min_dist)
     {
-        return CellEstimate::from_scores(
-            shape_cell,
-            &all_scores,
-            SHAPE_SOFTMAX_TEMP,
-            SHAPE_MIN_PROB,
-            SHAPE_MAX_CANDIDATES,
-        );
+        if aspect < 1.65 {
+            let flag_score = crate::detect::glyph::classic_flag_shape_score(&sample);
+            let two_tone = has_two_tone_vertical_split(rgb, x, y, w, h, bg, min_dist);
+            let bright_mono_tile = dark_mode && luma(bg) > 120.0;
+            if (two_tone && flag_score >= 0.45)
+                || (bright_mono_tile && flag_score >= 0.55 && flag_score > score)
+            {
+                let p = (0.72 + (flag_score * 0.25).clamp(0.0, 0.24)).min(0.96);
+                return CellEstimate::single(Cell::Flagged, p);
+            }
+        }
+        let (fused_cell, fused_scores) =
+            fuse_shape_and_color(shape_cell, score, &all_scores, fg_mean, color_cell);
+        let fused_top = fused_scores.first().map_or(score, |&(_, s)| s);
+        let fused_second = fused_scores.get(1).map_or(0.0, |&(_, s)| s.max(0.0));
+        let fused_margin = (fused_top - fused_second).max(margin);
+        if fused_top >= 0.72 || (fused_top >= 0.58 && fused_margin >= 0.08) {
+            return CellEstimate::from_scores(
+                fused_cell,
+                &fused_scores,
+                SHAPE_SOFTMAX_TEMP,
+                SHAPE_MIN_PROB,
+                SHAPE_MAX_CANDIDATES,
+            );
+        }
     }
 
-    let cell = classify_classic_number(fg_mean, dark_mode);
+    let cell = color_cell;
 
     // Disambiguate unexploded mine (`*`) vs `7` using central fill ratio:
     // a mine's solid round body fills ~70-95% of the cell center, while a `7` stroke
@@ -421,7 +572,7 @@ fn classify_google_cell(rgb: &RgbImage, grid: &Grid, row: usize, col: usize) -> 
     }
     let bg = cell_bg_color(rgb, x, y, w, h);
     let [r, g, b] = bg;
-    let is_green = g as i32 > r as i32 + 12 && g as i32 > b as i32 + 45;
+    let is_green = g as i32 > r as i32 + 12 && g as i32 > b as i32 + 45 && g > 140;
     let is_blue = b as i32 > g as i32 + 40 && g as i32 > r as i32 + 20 && b > 140;
     let is_tan =
         r as i32 > g as i32 + 10 && g as i32 > b as i32 + 10 && r > 170 && g > 140 && b > 100;
@@ -444,46 +595,35 @@ fn classify_google_cell(rgb: &RgbImage, grid: &Grid, row: usize, col: usize) -> 
         return CellEstimate::single(Cell::Empty, 0.98);
     }
 
-    // Shape-first match against clean sans-serif templates before falling back to color rules.
+    let color_cell = classify_google_number_by_color(fg_mean);
+
+    // Shape-first match against clean sans-serif templates with calibrated color tie-breaking
+    // when shape confidence is moderate/low.
     if let Some((shape_cell, score, margin, all_scores)) =
         crate::detect::glyph::classify_sans_shape_with_scores(rgb, x, y, w, h, bg, 42.0)
-        && (score >= 0.72 || (score >= 0.58 && margin >= 0.12))
     {
-        return CellEstimate::from_scores(
-            shape_cell,
-            &all_scores,
-            SHAPE_SOFTMAX_TEMP,
-            SHAPE_MIN_PROB,
-            SHAPE_MAX_CANDIDATES,
-        );
+        let (fused_cell, fused_scores) =
+            fuse_shape_and_color(shape_cell, score, &all_scores, fg_mean, color_cell);
+        let fused_top = fused_scores.first().map_or(score, |&(_, s)| s);
+        let fused_second = fused_scores.get(1).map_or(0.0, |&(_, s)| s.max(0.0));
+        let fused_margin = (fused_top - fused_second).max(margin);
+        if fused_top >= 0.72 || (fused_top >= 0.58 && fused_margin >= 0.08) {
+            return CellEstimate::from_scores(
+                fused_cell,
+                &fused_scores,
+                SHAPE_SOFTMAX_TEMP,
+                SHAPE_MIN_PROB,
+                SHAPE_MAX_CANDIDATES,
+            );
+        }
     }
 
-    let [fr, fg, fb] = fg_mean;
-    let ri = fr as i32;
-    let gi = fg as i32;
-    let bi = fb as i32;
-
-    let cell = if ri > gi + 15 && gi > bi + 35 {
-        Cell::Number(5)
-    } else if ri > gi + 40 && ri > bi + 40 {
-        Cell::Number(3)
-    } else if ri > gi + 15 && bi > gi + 15 {
-        Cell::Number(4)
-    } else if gi > ri + 12 && gi > bi + 15 {
-        Cell::Number(2)
-    } else if bi > ri + 25 && bi > gi + 10 {
-        Cell::Number(1)
-    } else if gi > ri + 20 && bi > ri + 20 {
-        Cell::Number(6)
-    } else if luma(fg_mean) < 90.0 {
-        Cell::Number(7)
-    } else if (ri - gi).abs() < 25 && (gi - bi).abs() < 25 {
-        Cell::Number(8)
+    let fallback_p = if color_cell == Cell::Unknown {
+        1.0
     } else {
-        Cell::Unknown
+        0.65
     };
-    let fallback_p = if cell == Cell::Unknown { 1.0 } else { 0.65 };
-    CellEstimate::single(cell, fallback_p)
+    CellEstimate::single(color_cell, fallback_p)
 }
 
 /// Returns true if a grid row appears to be real board tiles rather than header/UI chrome
@@ -816,27 +956,74 @@ pub fn classify_grid_board_with_confidence(
     let w = c_lim - c_off;
     let mut h = r_lim - r_off;
     let mut final_start = 0usize;
-    // Drop a leading/trailing frame-bevel separator row that classified mostly as `8`
-    // (physically impossible on a Minesweeper board since every `8` needs 8 surrounding mines).
+    // Drop a leading/trailing frame-bevel or replay-slider strip that classified mostly as `8`
+    // or low-confidence color-fallback `7`/`8` (physically implausible on a real Minesweeper
+    // row, where flat gray UI chrome bars lack real digits, flags, and hidden tiles).
     if matches!(style, BoardStyle::ClassicLight | BoardStyle::ClassicDark) && w >= 6 {
-        let is_bevel_8_row = |row_slice: &[CellEstimate]| {
+        let is_ui_fallback_row = |row_slice: &[CellEstimate]| {
             let eights = row_slice
                 .iter()
                 .filter(|e| e.cell == Cell::Number(8))
                 .count();
-            eights * 4 >= w * 3
+            let fallback_78 = row_slice
+                .iter()
+                .filter(|e| {
+                    matches!(e.cell, Cell::Number(7 | 8))
+                        && e.candidates.len() == 1
+                        && e.top_probability() <= 0.66
+                })
+                .count();
+            eights * 4 >= w * 3 || fallback_78 * 4 >= w * 3
         };
-        while final_start < h && is_bevel_8_row(&estimates[final_start * w..(final_start + 1) * w])
+        while final_start < h
+            && is_ui_fallback_row(&estimates[final_start * w..(final_start + 1) * w])
         {
             final_start += 1;
         }
-        while h > final_start && is_bevel_8_row(&estimates[(h - 1) * w..h * w]) {
+        while h > final_start && is_ui_fallback_row(&estimates[(h - 1) * w..h * w]) {
             h -= 1;
         }
     }
 
-    let final_rows = h.saturating_sub(final_start);
+    let mut final_rows = h.saturating_sub(final_start);
+    if style == BoardStyle::Google && w >= 4 {
+        let is_header_unknown_row = |row_slice: &[CellEstimate]| {
+            let unknowns = row_slice.iter().filter(|e| e.cell == Cell::Unknown).count();
+            unknowns * 2 >= w
+        };
+        while final_start < h
+            && is_header_unknown_row(&estimates[final_start * w..(final_start + 1) * w])
+        {
+            final_start += 1;
+        }
+        while h > final_start && is_header_unknown_row(&estimates[(h - 1) * w..h * w]) {
+            h -= 1;
+        }
+        final_rows = h.saturating_sub(final_start);
+    }
+    if final_rows < 4 || w < 4 {
+        return Err(MineScribeError::BoardNotFound);
+    }
     let final_estimates = estimates[final_start * w..h * w].to_vec();
+    // Reject obvious non-board grids (e.g., modal dialogs, multi-panel memes) where
+    // the majority of "digits" are low-confidence color-fallback `7`/`8` cells.
+    if matches!(style, BoardStyle::ClassicLight | BoardStyle::ClassicDark) {
+        let digits = final_estimates
+            .iter()
+            .filter(|e| matches!(e.cell, Cell::Number(_)))
+            .count();
+        let fallback_78 = final_estimates
+            .iter()
+            .filter(|e| {
+                matches!(e.cell, Cell::Number(7 | 8))
+                    && e.candidates.len() == 1
+                    && e.top_probability() <= 0.66
+            })
+            .count();
+        if digits >= 12 && fallback_78 * 2 >= digits {
+            return Err(MineScribeError::BoardNotFound);
+        }
+    }
     let final_cells: Vec<Cell> = final_estimates.iter().map(|e| e.cell).collect();
     let final_grid = Grid {
         y0: sample_grid.row_y(r_off + final_start),
@@ -979,5 +1166,51 @@ mod tests {
 
         assert!(bevel_score(&img, &grid, 0, 0) > 100.0);
         assert!(bevel_score(&img, &grid, 0, 1).abs() < 1e-6);
+    }
+
+    #[test]
+    fn fuse_shape_and_color_breaks_low_confidence_ties_only() {
+        // Blurry red `3` where shape weakly favored `1` (0.605 vs 0.443) -> color breaks tie.
+        let scores = [(Cell::Number(1), 0.605), (Cell::Number(3), 0.443)];
+        let (winner, _) = fuse_shape_and_color(
+            Cell::Number(1),
+            0.605,
+            &scores,
+            [220, 40, 40],
+            Cell::Number(3),
+        );
+        assert_eq!(winner, Cell::Number(3));
+
+        // Blurry teal `6` where shape weakly favored achromatic `Mine` -> `6` wins.
+        let mine_scores = [(Cell::Mine, 0.596), (Cell::Number(6), 0.430)];
+        let (winner, _) = fuse_shape_and_color(
+            Cell::Mine,
+            0.596,
+            &mine_scores,
+            [40, 195, 195],
+            Cell::Number(6),
+        );
+        assert_eq!(winner, Cell::Number(6));
+
+        // High-confidence shape (>= 0.74) is untouched even if color disagrees.
+        let crisp_scores = [(Cell::Number(3), 0.85), (Cell::Number(5), 0.50)];
+        let (winner, _) = fuse_shape_and_color(
+            Cell::Number(3),
+            0.85,
+            &crisp_scores,
+            [160, 40, 40],
+            Cell::Number(5),
+        );
+        assert_eq!(winner, Cell::Number(3));
+
+        // Monochrome / low-saturation glyphs ignore color tie-breaking completely.
+        let (winner, _) = fuse_shape_and_color(
+            Cell::Number(1),
+            0.605,
+            &scores,
+            [180, 180, 180],
+            Cell::Number(3),
+        );
+        assert_eq!(winner, Cell::Number(1));
     }
 }
