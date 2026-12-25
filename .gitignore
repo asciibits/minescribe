@@ -2,6 +2,7 @@
 /pkg
 /crates/*/pkg
 /extension/pkg
+/tests/corpus
 .DS_Store
 *.swp
 *~
