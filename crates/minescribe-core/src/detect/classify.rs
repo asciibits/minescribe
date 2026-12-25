@@ -54,7 +54,7 @@ fn cell_bg_color(rgb: &RgbImage, x: u32, y: u32, w: u32, h: u32) -> [u8; 3] {
 /// Measures the classic 3D raised-bevel signature of a cell as `(top - bottom, left - right)`.
 fn bevel_components(rgb: &RgbImage, grid: &Grid, row: usize, col: usize) -> (f64, f64) {
     let (x0, y0, w, h) = grid.cell_rect(row, col, 0.06);
-    if w < 6 || h < 6 {
+    if w < 6 || h < 6 || x0 + w > rgb.width() || y0 + h > rgb.height() {
         return (0.0, 0.0);
     }
     let strip = (w.min(h) as f64 * 0.11).round().max(1.0) as u32;
@@ -107,7 +107,7 @@ fn bevel_score(rgb: &RgbImage, grid: &Grid, row: usize, col: usize) -> f64 {
 /// contrast even when neighboring tiles bleed onto the outer border line.
 fn is_raised_bevel(rgb: &RgbImage, grid: &Grid, row: usize, col: usize, thresh: f64) -> bool {
     let (x0, y0, w, h) = grid.cell_rect(row, col, 0.06);
-    if w >= 6 && h >= 6 {
+    if w >= 6 && h >= 6 && x0 + w <= rgb.width() && y0 + h <= rgb.height() {
         let mid_y = y0 + h / 2;
         let in_l = luma(rgb.get_pixel(x0 + 1, mid_y).0);
         let in_r = luma(rgb.get_pixel(x0 + w - 2, mid_y).0);
@@ -313,10 +313,17 @@ fn classify_classic_cell(
         cell_bg_color(rgb, x, y, w, h)
     };
     let min_dist = if dark_mode { 35.0 } else { 42.0 };
-    let (frac, fg_mean, red_count, _) = foreground_stats(rgb, x, y, w, h, bg, min_dist);
+    let (frac, fg_mean, red_count, dark_count) = foreground_stats(rgb, x, y, w, h, bg, min_dist);
     if frac < 0.025 {
         let p = (0.99 - (frac as f32 * 4.0).min(0.12)).max(0.87);
         return CellEstimate::single(Cell::Empty, p);
+    }
+
+    // High-contrast monochrome flag on a bright raised tile in dark mode (e.g. when a thick
+    // bevel pushes the white inner edge past `is_raised_bevel`'s `0.06` sample).
+    let dark_frac = dark_count as f64 / (w * h) as f64;
+    if dark_mode && luma(bg) > 120.0 && (0.05..0.35).contains(&dark_frac) && frac >= 0.06 {
+        return CellEstimate::single(Cell::Flagged, 0.90);
     }
 
     // Exploded mine: cell background itself is strongly red with dark foreground pixels.
@@ -407,10 +414,11 @@ fn classify_google_cell(rgb: &RgbImage, grid: &Grid, row: usize, col: usize) -> 
     let bg = cell_bg_color(rgb, x, y, w, h);
     let [r, g, b] = bg;
     let is_green = g as i32 > r as i32 + 12 && g as i32 > b as i32 + 45;
+    let is_blue = b as i32 > g as i32 + 40 && g as i32 > r as i32 + 20 && b > 140;
     let is_tan =
         r as i32 > g as i32 + 10 && g as i32 > b as i32 + 10 && r > 170 && g > 140 && b > 100;
 
-    if is_green {
+    if is_green || is_blue {
         let (_, _, red_count, _) = foreground_stats(rgb, x, y, w, h, bg, 45.0);
         let total = (w * h) as f64;
         if red_count as f64 / total > 0.035 {
@@ -793,21 +801,21 @@ pub fn classify_grid_board_with_confidence(
     let w = c_lim - c_off;
     let mut h = r_lim - r_off;
     let mut final_start = 0usize;
-    // Drop a leading/trailing frame-bevel separator row that classified uniformly as `8`
+    // Drop a leading/trailing frame-bevel separator row that classified mostly as `8`
     // (physically impossible on a Minesweeper board since every `8` needs 8 surrounding mines).
-    if matches!(style, BoardStyle::ClassicLight | BoardStyle::ClassicDark) {
-        while final_start < h
-            && estimates[final_start * w..(final_start + 1) * w]
+    if matches!(style, BoardStyle::ClassicLight | BoardStyle::ClassicDark) && w >= 6 {
+        let is_bevel_8_row = |row_slice: &[CellEstimate]| {
+            let eights = row_slice
                 .iter()
-                .all(|e| e.cell == Cell::Number(8))
+                .filter(|e| e.cell == Cell::Number(8))
+                .count();
+            eights * 4 >= w * 3
+        };
+        while final_start < h && is_bevel_8_row(&estimates[final_start * w..(final_start + 1) * w])
         {
             final_start += 1;
         }
-        while h > final_start
-            && estimates[(h - 1) * w..h * w]
-                .iter()
-                .all(|e| e.cell == Cell::Number(8))
-        {
+        while h > final_start && is_bevel_8_row(&estimates[(h - 1) * w..h * w]) {
             h -= 1;
         }
     }

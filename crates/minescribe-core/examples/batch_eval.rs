@@ -192,7 +192,11 @@ fn main() {
     }
 
     // Sort worst-first so clusters of issues float to the top.
-    reports.sort_by(|a, b| b.severity.cmp(&a.severity).then_with(|| a.name.cmp(&b.name)));
+    reports.sort_by(|a, b| {
+        b.severity
+            .cmp(&a.severity)
+            .then_with(|| a.name.cmp(&b.name))
+    });
 
     for r in &reports {
         println!("{}", r.line);

@@ -512,20 +512,22 @@ pub fn find_grid_by_edges(rgb: &RgbImage) -> Option<Grid> {
             if best_grid.cell_w / (div as f64) < 14.0 || best_grid.cell_h / (div as f64) < 14.0 {
                 continue;
             }
-            let x_ok = subdivision_ratio(
+            let x_ratio = subdivision_ratio(
                 &ref_col,
                 best_grid.x0,
                 best_grid.cell_w,
                 best_grid.cols,
                 div,
-            ) >= 0.65;
-            let y_ok = subdivision_ratio(
+            );
+            let y_ratio = subdivision_ratio(
                 &ref_row,
                 best_grid.y0,
                 best_grid.cell_h,
                 best_grid.rows,
                 div,
-            ) >= 0.65;
+            );
+            let x_ok = x_ratio >= 0.65;
+            let y_ok = y_ratio >= 0.65;
             if x_ok && y_ok {
                 let sub_w = best_grid.cell_w / div as f64;
                 let sub_h = best_grid.cell_h / div as f64;
@@ -539,8 +541,11 @@ pub fn find_grid_by_edges(rgb: &RgbImage) -> Option<Grid> {
                     let new_area = (ncols as f64 * nw) * (nrows as f64 * nh);
                     // Real harmonic subdivisions preserve the full board area; reject fake
                     // subdivisions driven by digit strokes inside a small interior patch.
-                    let contrast_ok = new_contrast >= 2.2;
-                    let area_ok = new_area >= old_area * 0.75;
+                    // When both axes strongly confirm the interior lines (`>= 0.75`), allow
+                    // lower p25 line-to-mid contrast caused by dense digits inside small cells.
+                    let strong_both = x_ratio >= 0.75 && y_ratio >= 0.75;
+                    let contrast_ok = new_contrast >= if strong_both { 1.1 } else { 1.5 };
+                    let area_ok = new_area >= old_area * if strong_both { 0.55 } else { 0.75 };
                     if aspect <= 1.15 && ncols >= 6 && nrows >= 6 && contrast_ok && area_ok {
                         best_grid = Grid {
                             x0: nx0,

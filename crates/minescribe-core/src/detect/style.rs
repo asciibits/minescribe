@@ -52,12 +52,13 @@ pub fn classify_grid_style(rgb: &RgbImage, grid: &Grid) -> BoardStyle {
             sum_luma += luma;
 
             let is_google_green = g as i32 > r as i32 + 12 && g as i32 > b as i32 + 45;
+            let is_google_blue = b as i32 > g as i32 + 40 && g as i32 > r as i32 + 20 && b > 140;
             let is_google_tan = r as i32 > g as i32 + 10
                 && g as i32 > b as i32 + 10
                 && r > 170
                 && g > 140
                 && b > 100;
-            if is_google_green || is_google_tan {
+            if is_google_green || is_google_blue || is_google_tan {
                 sum_green_tan += 1;
             }
             count += 1;

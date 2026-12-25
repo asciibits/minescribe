@@ -633,8 +633,29 @@ fn parse_google_mine_count(rgb: &RgbImage, grid: &Grid) -> Option<i32> {
         if !(0.6..=1.4).contains(&aspect) || icon.h() < 24 {
             continue;
         }
+        // Skip hollow red stopwatch icons (white clock face in the center) so themes
+        // that place the timer left of the flag counter (e.g. Google blue theme) still
+        // read the flag counter instead of the timer.
+        let cx0 = icon.x0 + icon.w() / 4;
+        let cx1 = icon.x1.saturating_sub(icon.w() / 4).max(cx0);
+        let cy0 = icon.y0 + icon.h() / 4;
+        let cy1 = icon.y1.saturating_sub(icon.h() / 4).max(cy0);
+        let mut white_center = 0usize;
+        let mut center_total = 0usize;
+        for y in cy0..=cy1 {
+            for x in cx0..=cx1 {
+                let p = rgb.get_pixel(x, y).0;
+                if luma(p) > 200.0 && sat(p) < 40 {
+                    white_center += 1;
+                }
+                center_total += 1;
+            }
+        }
+        if center_total > 0 && white_center as f64 / center_total as f64 > 0.20 {
+            continue;
+        }
         let max_x = icon.x1.saturating_add(icon.w() * 3);
-        if let Some(count) = read_digits_right_of_icon(rgb, icon, max_x, 0.25, 0.72) {
+        if let Some(count) = read_digits_right_of_icon(rgb, icon, max_x, 0.25, 1.8) {
             return Some(count);
         }
     }
