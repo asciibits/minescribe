@@ -33,8 +33,8 @@ fn detects_expected_styles_and_dimensions() {
         (
             "classic_dark_tinted_mono_flags.jpeg",
             BoardStyle::ClassicDark,
-            9,
-            12,
+            10,
+            14,
         ),
         ("mso_dark_all.png", BoardStyle::ClassicDark, 9, 9),
         ("asciibits_light_all.png", BoardStyle::ClassicLight, 9, 9),

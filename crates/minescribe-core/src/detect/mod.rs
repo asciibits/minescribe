@@ -1,5 +1,6 @@
 pub mod classify;
 pub mod clean_one;
+pub mod deskew;
 pub mod glyph;
 pub mod grid;
 pub mod mine_count;
@@ -199,19 +200,45 @@ pub fn parse_board_with_confidence(
         });
     }
 
-    let grid = grid::find_grid_by_edges(&rgb).ok_or(MineScribeError::BoardNotFound)?;
-    let style = style::classify_grid_style(&rgb, &grid);
-    let (board, final_grid, estimates) =
-        classify::classify_grid_board_with_confidence(&rgb, &grid, style)?;
-    let (board, estimates) =
-        pad_cropped_edges(board, estimates, &final_grid, rgb.width(), rgb.height())?;
-    let mine_count = mine_count::detect_mine_count(&rgb, &final_grid, style);
-    Ok(ConfidenceBoard {
-        board,
-        style,
-        mine_count,
-        estimates,
-    })
+    if let Some(grid) = grid::find_grid_by_edges(&rgb) {
+        let style = style::classify_grid_style(&rgb, &grid);
+        let (board, final_grid, estimates) =
+            classify::classify_grid_board_with_confidence(&rgb, &grid, style)?;
+        let (board, estimates) =
+            pad_cropped_edges(board, estimates, &final_grid, rgb.width(), rgb.height())?;
+        let mine_count = mine_count::detect_mine_count(&rgb, &final_grid, style);
+        return Ok(ConfidenceBoard {
+            board,
+            style,
+            mine_count,
+            estimates,
+        });
+    }
+
+    // Fallback for tilted/moired camera photos of screens.
+    if let Some((deskewed, _)) = deskew::deskew_photo(&rgb)
+        && let Some(grid) = grid::find_grid_by_edges(&deskewed)
+    {
+        let style = style::classify_grid_style(&deskewed, &grid);
+        let (board, final_grid, estimates) =
+            classify::classify_grid_board_with_confidence(&deskewed, &grid, style)?;
+        let (board, estimates) = pad_cropped_edges(
+            board,
+            estimates,
+            &final_grid,
+            deskewed.width(),
+            deskewed.height(),
+        )?;
+        let mine_count = mine_count::detect_mine_count(&deskewed, &final_grid, style);
+        return Ok(ConfidenceBoard {
+            board,
+            style,
+            mine_count,
+            estimates,
+        });
+    }
+
+    Err(MineScribeError::BoardNotFound)
 }
 
 /// Parses a Minesweeper board image into structured board contents, style, and optional mine count.

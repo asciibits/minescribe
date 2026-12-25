@@ -315,6 +315,12 @@ fn classify_classic_cell(
     let min_dist = if dark_mode { 35.0 } else { 42.0 };
     let (frac, fg_mean, red_count, dark_count) = foreground_stats(rgb, x, y, w, h, bg, min_dist);
     if frac < 0.025 {
+        // Flat bright neutral tiles on dark-mode boards without classic 3D bevels
+        // (e.g. rounded-tile themes) are hidden cells, not opened empty cells.
+        if dark_mode && luma(bg) > 120.0 {
+            let p = (0.95 - (frac as f32 * 4.0).min(0.15)).max(0.80);
+            return CellEstimate::single(Cell::Hidden, p);
+        }
         let p = (0.99 - (frac as f32 * 4.0).min(0.12)).max(0.87);
         return CellEstimate::single(Cell::Empty, p);
     }
@@ -322,7 +328,7 @@ fn classify_classic_cell(
     // High-contrast monochrome flag on a bright raised tile in dark mode (e.g. when a thick
     // bevel pushes the white inner edge past `is_raised_bevel`'s `0.06` sample).
     let dark_frac = dark_count as f64 / (w * h) as f64;
-    if dark_mode && luma(bg) > 120.0 && (0.05..0.35).contains(&dark_frac) && frac >= 0.06 {
+    if dark_mode && luma(bg) > 120.0 && (0.05..0.45).contains(&dark_frac) && frac >= 0.06 {
         return CellEstimate::single(Cell::Flagged, 0.90);
     }
 
@@ -498,7 +504,7 @@ fn is_valid_classic_row(rgb: &RgbImage, grid: &Grid, row: usize, dark_mode: bool
         let lum = luma(bg);
         let sat = bg[0].max(bg[1]).max(bg[2]) as i32 - bg[0].min(bg[1]).min(bg[2]) as i32;
         let expected_lum = if dark_mode {
-            (25.0..=145.0).contains(&lum)
+            (18.0..=200.0).contains(&lum)
         } else {
             (130.0..=235.0).contains(&lum)
         };
@@ -521,6 +527,7 @@ fn is_ui_strip_row(
     row: usize,
     board_revealed_bg: [u8; 3],
     dark_mode: bool,
+    max_color_dist: f64,
 ) -> bool {
     let bevel_thresh = if dark_mode { 16.0 } else { 22.0 };
     let mut raised = 0usize;
@@ -537,7 +544,7 @@ fn is_ui_strip_row(
         }
         total += 1;
         let bg = cell_bg_color(rgb, x, y, w, h);
-        if color_dist_sq(bg, board_revealed_bg) < 12.0 * 12.0 {
+        if color_dist_sq(bg, board_revealed_bg) < max_color_dist * max_color_dist {
             matching_bg += 1;
         }
     }
@@ -683,14 +690,17 @@ pub fn classify_grid_board_with_confidence(
             let mut r1 = grid.rows;
             while r0 < r1
                 && (!is_valid_classic_row(rgb, grid, r0, dark_mode)
-                    || is_ui_strip_row(rgb, grid, r0, revealed_bg, dark_mode)
+                    || is_ui_strip_row(rgb, grid, r0, revealed_bg, dark_mode, 12.0)
                     || is_header_or_frame_row(rgb, grid, r0, dark_mode))
             {
                 r0 += 1;
             }
+            // Allow moderate vertical dark-mode shading gradients at the bottom edge
+            // (e.g. [45,45,45] -> [25,25,25]) while keeping the tighter threshold at the
+            // top header edge where toolbar spacers sit close to revealed_bg.
             while r1 > r0
                 && (!is_valid_classic_row(rgb, grid, r1 - 1, dark_mode)
-                    || is_ui_strip_row(rgb, grid, r1 - 1, revealed_bg, dark_mode))
+                    || is_ui_strip_row(rgb, grid, r1 - 1, revealed_bg, dark_mode, 26.0))
             {
                 r1 -= 1;
             }
@@ -774,6 +784,9 @@ pub fn classify_grid_board_with_confidence(
                 crate::detect::grid::refit_grid_in_bounds(rgb, &trimmed_grid, x0, x1, y0, y1)
                 && refit.cols == trimmed_cols
                 && refit.rows == trimmed_rows
+                && refit.line_contrast >= 1.35
+                && (refit.x0 - trimmed_grid.x0).abs() <= grid.cell_w * 0.35
+                && (refit.y0 - trimmed_grid.y0).abs() <= grid.cell_h * 0.35
             {
                 (refit, 0, 0, refit.rows, refit.cols)
             } else {
