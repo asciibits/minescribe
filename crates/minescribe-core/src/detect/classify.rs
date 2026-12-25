@@ -253,8 +253,10 @@ fn classify_classic_number(fg: [u8; 3], dark_mode: bool) -> Cell {
     }
 
     // Blue / Navy -> 1 (bright/cyan-blue) vs 4 (dark navy in classic light).
+    // JPEG chroma subsampling can pull bright-blue `1` down to ~170..200 while classic
+    // navy `4` sits around ~80..128, so `155` sits cleanly in the gap.
     if bi > ri + 25 && bi > gi + 10 {
-        if !dark_mode && bi < 185 && ri < 60 && gi < 60 {
+        if !dark_mode && bi < 155 && ri < 60 && gi < 60 {
             return Cell::Number(4);
         }
         return Cell::Number(1);
@@ -864,6 +866,10 @@ mod tests {
     #[test]
     fn classifies_classic_light_digits_1_through_8() {
         assert_eq!(classify_classic_number([0, 0, 250], false), Cell::Number(1));
+        assert_eq!(
+            classify_classic_number([16, 12, 175], false),
+            Cell::Number(1)
+        );
         assert_eq!(classify_classic_number([0, 130, 0], false), Cell::Number(2));
         assert_eq!(classify_classic_number([240, 0, 0], false), Cell::Number(3));
         assert_eq!(classify_classic_number([0, 0, 128], false), Cell::Number(4));
