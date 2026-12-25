@@ -27,6 +27,10 @@ struct Cli {
     #[arg(long)]
     info: bool,
 
+    /// Output JSON with per-cell candidate confidence distributions instead of ASCII.
+    #[arg(long)]
+    json: bool,
+
     /// Optional directory to write intermediate debug visualization images into.
     #[arg(long)]
     debug_dir: Option<PathBuf>,
@@ -69,6 +73,29 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             _ => {
                 eprintln!("no edge-based grid detected");
             }
+        }
+        return Ok(());
+    }
+
+    if cli.json {
+        let result = minescribe_core::parse_image_bytes_with_confidence(&bytes)?;
+        if cli.info {
+            let mines = result
+                .mine_count
+                .map_or_else(|| "none".to_owned(), |n| n.to_string());
+            eprintln!(
+                "board: {}x{}, style: {}, mines: {}",
+                result.board.width(),
+                result.board.height(),
+                result.style,
+                mines
+            );
+        }
+        let json = result.to_json();
+        if let Some(output_path) = cli.output {
+            fs::write(output_path, json)?;
+        } else {
+            println!("{json}");
         }
         return Ok(());
     }

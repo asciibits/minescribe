@@ -264,34 +264,36 @@ fn region_sum(sample: &[f32; T_LEN], r0: usize, r1: usize, c0: usize, c1: usize)
     sum
 }
 
-/// Scores `sample` against `templates`, returning `(best_cell, best_score, margin_over_second)`.
-pub fn match_templates(
+/// Result of matching a glyph against templates: `(winner, best_score, margin, all_scores)`.
+pub type GlyphMatch = (Cell, f32, f32, Vec<(Cell, f32)>);
+
+/// Scores `sample` against every template in `templates`, returning
+/// `(best_cell, best_score, margin_over_second, all_scores_sorted_desc)`.
+///
+/// Applies structural tie-breakers (`3`/`5`, `5`/`6`, `6`/`8`) to `best_cell`.
+pub fn match_templates_with_scores(
     sample: &[f32; T_LEN],
     aspect: f64,
     templates: &[(Cell, [f32; T_LEN])],
-) -> Option<(Cell, f32, f32)> {
+) -> Option<GlyphMatch> {
     // Very narrow glyphs are unambiguously `1` across every Minesweeper font.
     if aspect >= 2.0 {
-        return Some((Cell::Number(1), 1.0, 1.0));
+        return Some((Cell::Number(1), 1.0, 1.0, vec![(Cell::Number(1), 1.0)]));
     }
 
-    let mut best = (Cell::Unknown, f32::NEG_INFINITY);
-    let mut second = f32::NEG_INFINITY;
-    for &(cell, ref tmpl) in templates {
-        let score = ncc(sample, tmpl);
-        if score > best.1 {
-            second = best.1;
-            best = (cell, score);
-        } else if score > second {
-            second = score;
-        }
-    }
+    let mut all_scores: Vec<(Cell, f32)> = templates
+        .iter()
+        .map(|&(cell, ref tmpl)| (cell, ncc(sample, tmpl)))
+        .collect();
+    all_scores.sort_by(|a, b| b.1.total_cmp(&a.1));
 
-    if best.0 == Cell::Unknown {
+    let &(best_cell, best_score) = all_scores.first()?;
+    if best_cell == Cell::Unknown {
         return None;
     }
+    let second = all_scores.get(1).map_or(f32::NEG_INFINITY, |&(_, s)| s);
 
-    let mut winner = best.0;
+    let mut winner = best_cell;
     // Structural tie-breaker for `3` vs `5`: `5` fills the upper-left stroke while `3` is open.
     if matches!(winner, Cell::Number(3) | Cell::Number(5)) {
         let ul = region_sum(sample, 2, 5, 0, 2);
@@ -325,7 +327,16 @@ pub fn match_templates(
         };
     }
 
-    Some((winner, best.1, best.1 - second.max(0.0)))
+    Some((winner, best_score, best_score - second.max(0.0), all_scores))
+}
+
+/// Scores `sample` against `templates`, returning `(best_cell, best_score, margin_over_second)`.
+pub fn match_templates(
+    sample: &[f32; T_LEN],
+    aspect: f64,
+    templates: &[(Cell, [f32; T_LEN])],
+) -> Option<(Cell, f32, f32)> {
+    match_templates_with_scores(sample, aspect, templates).map(|(c, s, m, _)| (c, s, m))
 }
 
 /// Classifies a classic/block-font cell by shape alone, returning `(cell, best_score, margin)`.
@@ -338,8 +349,21 @@ pub fn classify_classic_shape(
     bg: [u8; 3],
     min_dist: f64,
 ) -> Option<(Cell, f32, f32)> {
+    classify_classic_shape_with_scores(rgb, x, y, w, h, bg, min_dist).map(|(c, s, m, _)| (c, s, m))
+}
+
+/// Classifies a classic/block-font cell by shape alone and returns all template NCC scores.
+pub fn classify_classic_shape_with_scores(
+    rgb: &RgbImage,
+    x: u32,
+    y: u32,
+    w: u32,
+    h: u32,
+    bg: [u8; 3],
+    min_dist: f64,
+) -> Option<GlyphMatch> {
     let (sample, aspect) = extract_glyph_by_bg(rgb, x, y, w, h, bg, min_dist)?;
-    match_templates(&sample, aspect, &CLASSIC_TEMPLATES)
+    match_templates_with_scores(&sample, aspect, &CLASSIC_TEMPLATES)
 }
 
 /// Classifies a clean sans-serif digit cell by shape alone, returning `(cell, best_score, margin)`.
@@ -352,8 +376,21 @@ pub fn classify_sans_shape(
     bg: [u8; 3],
     min_dist: f64,
 ) -> Option<(Cell, f32, f32)> {
+    classify_sans_shape_with_scores(rgb, x, y, w, h, bg, min_dist).map(|(c, s, m, _)| (c, s, m))
+}
+
+/// Classifies a clean sans-serif digit cell by shape alone and returns all template NCC scores.
+pub fn classify_sans_shape_with_scores(
+    rgb: &RgbImage,
+    x: u32,
+    y: u32,
+    w: u32,
+    h: u32,
+    bg: [u8; 3],
+    min_dist: f64,
+) -> Option<GlyphMatch> {
     let (sample, aspect) = extract_glyph_by_bg(rgb, x, y, w, h, bg, min_dist)?;
-    match_templates(&sample, aspect, &SANS_TEMPLATES)
+    match_templates_with_scores(&sample, aspect, &SANS_TEMPLATES)
 }
 
 #[cfg(test)]
@@ -399,5 +436,68 @@ mod tests {
         let inv = tmpl.map(|v| 1.0 - v);
         assert!((ncc(&tmpl, &tmpl) - 1.0).abs() < 1e-4);
         assert!(ncc(&tmpl, &inv) < -0.99);
+    }
+
+    #[test]
+    fn classic_shape_matcher_handles_multiple_scales_and_padding() {
+        for scale in [2u32, 3, 5] {
+            let pad = 2u32;
+            let fg = [210, 95, 110];
+            let bg = [40, 42, 46];
+            for &(expected, ref tmpl) in &CLASSIC_TEMPLATES {
+                let w = TW as u32 * scale + pad * 2;
+                let h = TH as u32 * scale + pad * 2;
+                let img = RgbImage::from_fn(w, h, |x, y| {
+                    if x < pad || x >= w - pad || y < pad || y >= h - pad {
+                        return Rgb(bg);
+                    }
+                    let tx = ((x - pad) / scale) as usize;
+                    let ty = ((y - pad) / scale) as usize;
+                    if tmpl[ty * TW + tx] > 0.5 {
+                        Rgb(fg)
+                    } else {
+                        Rgb(bg)
+                    }
+                });
+                let (cell, score, _) =
+                    classify_classic_shape(&img, 0, 0, w, h, bg, 35.0).expect("classify");
+                assert_eq!(
+                    cell, expected,
+                    "scale {scale}: expected {expected:?}, got {cell:?} ({score:.2})"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn sans_shape_matcher_recognizes_all_digits_across_scales_and_colors() {
+        let palettes = [
+            ([245, 245, 245], [20, 24, 28]),   // monochrome dark mode (Clean One)
+            ([40, 120, 220], [229, 194, 159]), // Google-style tan background
+        ];
+        for (fg, bg) in palettes {
+            for scale in [2u32, 4] {
+                for &(expected, ref tmpl) in &SANS_TEMPLATES {
+                    let w = TW as u32 * scale;
+                    let h = TH as u32 * scale;
+                    let img = RgbImage::from_fn(w, h, |x, y| {
+                        let tx = (x / scale) as usize;
+                        let ty = (y / scale) as usize;
+                        if tmpl[ty * TW + tx] > 0.5 {
+                            Rgb(fg)
+                        } else {
+                            Rgb(bg)
+                        }
+                    });
+                    let (cell, score, _) =
+                        classify_sans_shape(&img, 0, 0, w, h, bg, 35.0).expect("classify");
+                    assert_eq!(
+                        cell, expected,
+                        "scale {scale} fg={fg:?}: expected {expected:?}, got {cell:?} ({score:.2})"
+                    );
+                    assert!(score >= 0.7, "low score {score} for {expected:?}");
+                }
+            }
+        }
     }
 }

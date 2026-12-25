@@ -6,10 +6,20 @@ pub mod detect;
 pub mod error;
 
 pub use ascii::{AsciiOptions, render_board, render_board_with_options};
-pub use board::{Board, Cell};
-pub use detect::{BoardStyle, ParsedBoard, detect_board, parse_board};
+pub use board::{Board, Cell, CellConfidence, CellEstimate};
+pub use detect::{
+    BoardStyle, ConfidenceBoard, ParsedBoard, detect_board, parse_board,
+    parse_board_with_confidence,
+};
 pub use error::MineScribeError;
 pub use image;
+
+/// Decodes raw image bytes (PNG, JPEG, or WebP) and returns structured board metadata
+/// including per-cell candidate confidence distributions.
+pub fn parse_image_bytes_with_confidence(bytes: &[u8]) -> Result<ConfidenceBoard, MineScribeError> {
+    let image = image::load_from_memory(bytes)?;
+    parse_board_with_confidence(&image)
+}
 
 /// Decodes raw image bytes (PNG, JPEG, or WebP) and returns structured board metadata
 /// (grid contents, detected style, and optional remaining mine count).

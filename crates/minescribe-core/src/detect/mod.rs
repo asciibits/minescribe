@@ -7,12 +7,77 @@ pub mod style;
 
 use image::{DynamicImage, Rgb, RgbImage};
 
-use crate::board::{Board, Cell};
+use crate::ascii::cell_to_char;
+use crate::board::{Board, Cell, CellEstimate};
 use crate::error::MineScribeError;
 pub use grid::Grid;
 pub use style::BoardStyle;
 
-/// Structured output from parsing a Minesweeper board image.
+/// Structured output from parsing a Minesweeper board image with per-cell confidence estimates.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ConfidenceBoard {
+    pub board: Board,
+    pub style: BoardStyle,
+    /// Remaining mine counter displayed in the board UI, when available.
+    pub mine_count: Option<i32>,
+    /// Row-major per-cell candidate confidence distributions (length = `width * height`).
+    pub estimates: Vec<CellEstimate>,
+}
+
+impl ConfidenceBoard {
+    /// Returns the candidate estimate at `(row, col)`, if in bounds.
+    pub fn estimate(&self, row: usize, col: usize) -> Option<&CellEstimate> {
+        if row >= self.board.height() || col >= self.board.width() {
+            return None;
+        }
+        self.estimates.get(row * self.board.width() + col)
+    }
+
+    /// Serializes this board and its per-cell candidate distributions as JSON
+    /// (without adding a `serde` dependency).
+    pub fn to_json(&self) -> String {
+        use std::fmt::Write as _;
+
+        let w = self.board.width();
+        let h = self.board.height();
+        let mut out = String::with_capacity(w * h * 64 + 128);
+        let mine_json = match self.mine_count {
+            Some(n) => n.to_string(),
+            None => "null".to_owned(),
+        };
+        let _ = write!(
+            out,
+            "{{\"width\":{w},\"height\":{h},\"style\":\"{}\",\"mine_count\":{mine_json},\"cells\":[",
+            self.style
+        );
+
+        for (idx, est) in self.estimates.iter().enumerate() {
+            if idx > 0 {
+                out.push(',');
+            }
+            let _ = write!(
+                out,
+                "{{\"cell\":\"{}\",\"candidates\":[",
+                cell_to_char(est.cell)
+            );
+            for (ci, cand) in est.candidates.iter().enumerate() {
+                if ci > 0 {
+                    out.push(',');
+                }
+                let _ = write!(
+                    out,
+                    "{{\"cell\":\"{}\",\"p\":{:.3}}}",
+                    cell_to_char(cand.cell),
+                    cand.probability
+                );
+            }
+            let _ = write!(out, "],\"other\":{:.3}}}", est.other_probability());
+        }
+
+        out.push_str("]}");
+        out
+    }
+}
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParsedBoard {
     pub board: Board,
@@ -69,14 +134,15 @@ fn has_starved_number_on_col(board: &Board, col: usize) -> bool {
 /// mine-capable neighbors (indicating the screenshot cropped off part of the board).
 fn pad_cropped_edges(
     board: Board,
+    estimates: Vec<CellEstimate>,
     grid: &Grid,
     img_w: u32,
     img_h: u32,
-) -> Result<Board, MineScribeError> {
+) -> Result<(Board, Vec<CellEstimate>), MineScribeError> {
     let w = board.width();
     let h = board.height();
     if w == 0 || h == 0 {
-        return Ok(board);
+        return Ok((board, estimates));
     }
 
     let pad_top = grid.y0 <= grid.cell_h && has_starved_number_on_row(&board, 0);
@@ -87,51 +153,74 @@ fn pad_cropped_edges(
         && has_starved_number_on_col(&board, w - 1);
 
     if !pad_top && !pad_bottom && !pad_left && !pad_right {
-        return Ok(board);
+        return Ok((board, estimates));
     }
 
     let new_w = w + usize::from(pad_left) + usize::from(pad_right);
     let new_h = h + usize::from(pad_top) + usize::from(pad_bottom);
     let mut cells = vec![Cell::Hidden; new_w * new_h];
+    let mut new_estimates = vec![CellEstimate::certain(Cell::Hidden); new_w * new_h];
     let r_off = usize::from(pad_top);
     let c_off = usize::from(pad_left);
 
     for r in 0..h {
         for c in 0..w {
             if let Some(cell) = board.get(r, c) {
-                cells[(r + r_off) * new_w + (c + c_off)] = cell;
+                let dst = (r + r_off) * new_w + (c + c_off);
+                cells[dst] = cell;
+                if let Some(est) = estimates.get(r * w + c) {
+                    new_estimates[dst] = est.clone();
+                }
             }
         }
     }
 
-    Board::new(new_w, new_h, cells)
+    Ok((Board::new(new_w, new_h, cells)?, new_estimates))
 }
 
-/// Parses a Minesweeper board image into structured board contents, style, and optional mine count.
-pub fn parse_board(image: &DynamicImage) -> Result<ParsedBoard, MineScribeError> {
+/// Parses a Minesweeper board image into structured board contents, style, optional mine count,
+/// and per-cell confidence distributions.
+pub fn parse_board_with_confidence(
+    image: &DynamicImage,
+) -> Result<ConfidenceBoard, MineScribeError> {
     let rgb = image.to_rgb8();
     if clean_one::looks_like_clean_one(&rgb)
         && let Some(grid) = clean_one::find_clean_one_grid(&rgb)
     {
-        let board = clean_one::classify_clean_one_board(&rgb, &grid)?;
-        let board = pad_cropped_edges(board, &grid, rgb.width(), rgb.height())?;
+        let (board, estimates) = clean_one::classify_clean_one_board_with_confidence(&rgb, &grid)?;
+        let (board, estimates) =
+            pad_cropped_edges(board, estimates, &grid, rgb.width(), rgb.height())?;
         let mine_count = mine_count::detect_mine_count(&rgb, &grid, BoardStyle::CleanOne);
-        return Ok(ParsedBoard {
+        return Ok(ConfidenceBoard {
             board,
             style: BoardStyle::CleanOne,
             mine_count,
+            estimates,
         });
     }
 
     let grid = grid::find_grid_by_edges(&rgb).ok_or(MineScribeError::BoardNotFound)?;
     let style = style::classify_grid_style(&rgb, &grid);
-    let (board, final_grid) = classify::classify_grid_board(&rgb, &grid, style)?;
-    let board = pad_cropped_edges(board, &final_grid, rgb.width(), rgb.height())?;
+    let (board, final_grid, estimates) =
+        classify::classify_grid_board_with_confidence(&rgb, &grid, style)?;
+    let (board, estimates) =
+        pad_cropped_edges(board, estimates, &final_grid, rgb.width(), rgb.height())?;
     let mine_count = mine_count::detect_mine_count(&rgb, &final_grid, style);
-    Ok(ParsedBoard {
+    Ok(ConfidenceBoard {
         board,
         style,
         mine_count,
+        estimates,
+    })
+}
+
+/// Parses a Minesweeper board image into structured board contents, style, and optional mine count.
+pub fn parse_board(image: &DynamicImage) -> Result<ParsedBoard, MineScribeError> {
+    let result = parse_board_with_confidence(image)?;
+    Ok(ParsedBoard {
+        board: result.board,
+        style: result.style,
+        mine_count: result.mine_count,
     })
 }
 
@@ -237,9 +326,15 @@ mod tests {
             rows: 2,
             line_contrast: 3.0,
         };
-        let padded = pad_cropped_edges(board, &grid, 200, 200).unwrap();
+        let estimates: Vec<CellEstimate> = (0..6)
+            .map(|i| CellEstimate::certain(board.get(i / 3, i % 3).unwrap()))
+            .collect();
+        let (padded, padded_est) = pad_cropped_edges(board, estimates, &grid, 200, 200).unwrap();
         assert_eq!((padded.width(), padded.height()), (4, 3));
+        assert_eq!(padded_est.len(), 12);
         assert_eq!(padded.to_string(), "....\n.400\n..00");
+        assert_eq!(padded_est[0].cell, Cell::Hidden);
+        assert_eq!(padded_est[5].cell, Cell::Number(4));
     }
 
     #[test]
@@ -259,7 +354,38 @@ mod tests {
             rows: 2,
             line_contrast: 3.0,
         };
-        let out = pad_cropped_edges(board.clone(), &grid, 200, 200).unwrap();
+        let estimates = vec![CellEstimate::certain(Cell::Hidden); 4];
+        let (out, _) = pad_cropped_edges(board.clone(), estimates, &grid, 200, 200).unwrap();
         assert_eq!(out, board);
+    }
+
+    #[test]
+    fn confidence_board_serializes_valid_json() {
+        let board = Board::new(2, 1, vec![Cell::Number(6), Cell::Empty]).unwrap();
+        let cb = ConfidenceBoard {
+            board,
+            style: BoardStyle::ClassicDark,
+            mine_count: Some(5),
+            estimates: vec![
+                CellEstimate {
+                    cell: Cell::Number(6),
+                    candidates: vec![
+                        crate::board::CellConfidence {
+                            cell: Cell::Number(6),
+                            probability: 0.55,
+                        },
+                        crate::board::CellConfidence {
+                            cell: Cell::Number(1),
+                            probability: 0.30,
+                        },
+                    ],
+                },
+                CellEstimate::single(Cell::Empty, 0.98),
+            ],
+        };
+        assert_eq!(
+            cb.to_json(),
+            r#"{"width":2,"height":1,"style":"classic-dark","mine_count":5,"cells":[{"cell":"6","candidates":[{"cell":"6","p":0.550},{"cell":"1","p":0.300}],"other":0.150},{"cell":"0","candidates":[{"cell":"0","p":0.980}],"other":0.020}]}"#
+        );
     }
 }

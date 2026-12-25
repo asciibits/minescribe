@@ -265,7 +265,32 @@
     return false;
   });
 
-  reportDetection();
-  const observer = new MutationObserver(scheduleReport);
-  observer.observe(document.documentElement, { childList: true, subtree: true });
+  // Handshake relay for MineScribe -> Board Builder postMessage import (registered at
+  // document_start so we never miss `minescribe:ready` from fast/cached loads).
+  window.addEventListener("message", (event) => {
+    if (event.source !== window || event.origin !== location.origin) return;
+    const data = event.data;
+    if (!data || data.type !== "minescribe:ready" || data.version !== 1) return;
+    chrome.runtime
+      .sendMessage({ type: "board-builder-ready" })
+      .then((payload) => {
+        if (payload?.type === "minescribe:import" && payload.version === 1) {
+          window.postMessage(payload, location.origin);
+        }
+      })
+      .catch(() => {});
+  });
+
+  function startDomObserver() {
+    reportDetection();
+    if (!document.documentElement) return;
+    const observer = new MutationObserver(scheduleReport);
+    observer.observe(document.documentElement, { childList: true, subtree: true });
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", startDomObserver, { once: true });
+  } else {
+    startDomObserver();
+  }
 })();

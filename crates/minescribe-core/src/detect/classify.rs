@@ -1,6 +1,6 @@
 use image::RgbImage;
 
-use crate::board::{Board, Cell};
+use crate::board::{Board, Cell, CellEstimate};
 use crate::detect::grid::Grid;
 use crate::detect::style::BoardStyle;
 use crate::error::MineScribeError;
@@ -263,16 +263,21 @@ fn classify_classic_number(fg: [u8; 3], dark_mode: bool) -> Cell {
     Cell::Unknown
 }
 
+/// Temperature used to convert raw NCC similarity scores into heuristic probabilities.
+const SHAPE_SOFTMAX_TEMP: f32 = 0.14;
+const SHAPE_MIN_PROB: f32 = 0.03;
+const SHAPE_MAX_CANDIDATES: usize = 4;
+
 fn classify_classic_cell(
     rgb: &RgbImage,
     grid: &Grid,
     row: usize,
     col: usize,
     dark_mode: bool,
-) -> Cell {
+) -> CellEstimate {
     let (x, y, w, h) = grid.cell_rect(row, col, 0.18);
     if w == 0 || h == 0 {
-        return Cell::Unknown;
+        return CellEstimate::certain(Cell::Unknown);
     }
 
     let bevel_thresh = if dark_mode { 16.0 } else { 22.0 };
@@ -291,9 +296,11 @@ fn classify_classic_cell(
         let has_flag_color =
             red_count as f64 / total > 0.015 || (dark_count as f64 / total > 0.03 && frac > 0.04);
         if frac > 0.03 && has_flag_color {
-            return Cell::Flagged;
+            let p = (0.78 + (frac as f32 * 0.8).min(0.20)).min(0.98);
+            return CellEstimate::single(Cell::Flagged, p);
         }
-        return Cell::Hidden;
+        let p = (0.98 - (frac as f32 * 2.0).min(0.18)).max(0.80);
+        return CellEstimate::single(Cell::Hidden, p);
     }
 
     // Flat revealed cell (empty or number).
@@ -308,14 +315,15 @@ fn classify_classic_cell(
     let min_dist = if dark_mode { 35.0 } else { 42.0 };
     let (frac, fg_mean, red_count, _) = foreground_stats(rgb, x, y, w, h, bg, min_dist);
     if frac < 0.025 {
-        return Cell::Empty;
+        let p = (0.99 - (frac as f32 * 4.0).min(0.12)).max(0.87);
+        return CellEstimate::single(Cell::Empty, p);
     }
 
     // Exploded mine: cell background itself is strongly red with dark foreground pixels.
     let is_red_bg =
         bg[0] as i32 > bg[1] as i32 + 60 && bg[0] as i32 > bg[2] as i32 + 60 && bg[0] > 140;
     if is_red_bg && frac > 0.12 {
-        return Cell::Mine;
+        return CellEstimate::single(Cell::Mine, 0.96);
     }
 
     // Shape-first classification: match the normalized 8x12 foreground glyph against
@@ -323,11 +331,17 @@ fn classify_classic_cell(
     // muted coral `3`, hint-tinted backgrounds, and dark-mode `7`/`8` inversions).
     // Use the wider 0.10 inset so oversized mobile digits (e.g., `random_2.jpeg`) keep
     // their top/bottom strokes unclipped.
-    if let Some((shape_cell, score, margin)) =
-        crate::detect::glyph::classify_classic_shape(rgb, bx, by, bw, bh, bg, min_dist)
+    if let Some((shape_cell, score, margin, all_scores)) =
+        crate::detect::glyph::classify_classic_shape_with_scores(rgb, bx, by, bw, bh, bg, min_dist)
         && (score >= 0.72 || (score >= 0.58 && margin >= 0.12))
     {
-        return shape_cell;
+        return CellEstimate::from_scores(
+            shape_cell,
+            &all_scores,
+            SHAPE_SOFTMAX_TEMP,
+            SHAPE_MIN_PROB,
+            SHAPE_MAX_CANDIDATES,
+        );
     }
 
     let cell = classify_classic_number(fg_mean, dark_mode);
@@ -354,7 +368,8 @@ fn classify_classic_cell(
             let center_total = (cw * ch) as f64;
             let fill = (dark_center + bright_glint) as f64 / center_total;
             if fill >= 0.58 {
-                return Cell::Mine;
+                let p = (0.72 + ((fill as f32 - 0.58) * 0.7).min(0.24)).min(0.96);
+                return CellEstimate::single(Cell::Mine, p);
             }
         }
     }
@@ -377,16 +392,17 @@ fn classify_classic_cell(
         }
         let total = (w * h) as f64;
         if bright_red as f64 / total >= 0.02 && near_black as f64 / total >= 0.03 {
-            return Cell::Flagged;
+            return CellEstimate::single(Cell::Flagged, 0.80);
         }
     }
-    cell
+    let fallback_p = if cell == Cell::Unknown { 1.0 } else { 0.65 };
+    CellEstimate::single(cell, fallback_p)
 }
 
-fn classify_google_cell(rgb: &RgbImage, grid: &Grid, row: usize, col: usize) -> Cell {
+fn classify_google_cell(rgb: &RgbImage, grid: &Grid, row: usize, col: usize) -> CellEstimate {
     let (x, y, w, h) = grid.cell_rect(row, col, 0.14);
     if w == 0 || h == 0 {
-        return Cell::Unknown;
+        return CellEstimate::certain(Cell::Unknown);
     }
     let bg = cell_bg_color(rgb, x, y, w, h);
     let [r, g, b] = bg;
@@ -398,26 +414,32 @@ fn classify_google_cell(rgb: &RgbImage, grid: &Grid, row: usize, col: usize) -> 
         let (_, _, red_count, _) = foreground_stats(rgb, x, y, w, h, bg, 45.0);
         let total = (w * h) as f64;
         if red_count as f64 / total > 0.035 {
-            return Cell::Flagged;
+            return CellEstimate::single(Cell::Flagged, 0.94);
         }
-        return Cell::Hidden;
+        return CellEstimate::single(Cell::Hidden, 0.98);
     }
 
     if !is_tan {
-        return Cell::Unknown;
+        return CellEstimate::certain(Cell::Unknown);
     }
 
     let (frac, fg_mean, _, _) = foreground_stats(rgb, x, y, w, h, bg, 42.0);
     if frac < 0.025 {
-        return Cell::Empty;
+        return CellEstimate::single(Cell::Empty, 0.98);
     }
 
     // Shape-first match against clean sans-serif templates before falling back to color rules.
-    if let Some((shape_cell, score, margin)) =
-        crate::detect::glyph::classify_sans_shape(rgb, x, y, w, h, bg, 42.0)
+    if let Some((shape_cell, score, margin, all_scores)) =
+        crate::detect::glyph::classify_sans_shape_with_scores(rgb, x, y, w, h, bg, 42.0)
         && (score >= 0.72 || (score >= 0.58 && margin >= 0.12))
     {
-        return shape_cell;
+        return CellEstimate::from_scores(
+            shape_cell,
+            &all_scores,
+            SHAPE_SOFTMAX_TEMP,
+            SHAPE_MIN_PROB,
+            SHAPE_MAX_CANDIDATES,
+        );
     }
 
     let [fr, fg, fb] = fg_mean;
@@ -425,7 +447,7 @@ fn classify_google_cell(rgb: &RgbImage, grid: &Grid, row: usize, col: usize) -> 
     let gi = fg as i32;
     let bi = fb as i32;
 
-    if ri > gi + 15 && gi > bi + 35 {
+    let cell = if ri > gi + 15 && gi > bi + 35 {
         Cell::Number(5)
     } else if ri > gi + 40 && ri > bi + 40 {
         Cell::Number(3)
@@ -443,7 +465,9 @@ fn classify_google_cell(rgb: &RgbImage, grid: &Grid, row: usize, col: usize) -> 
         Cell::Number(8)
     } else {
         Cell::Unknown
-    }
+    };
+    let fallback_p = if cell == Cell::Unknown { 1.0 } else { 0.65 };
+    CellEstimate::single(cell, fallback_p)
 }
 
 /// Returns true if a grid row appears to be real board tiles rather than header/UI chrome
@@ -636,12 +660,13 @@ fn global_revealed_bg(rgb: &RgbImage, grid: &Grid, dark_mode: bool) -> [u8; 3] {
     median_rgb(&mut samples)
 }
 
-/// Classifies all cells of a detected grid according to `style`.
-pub fn classify_grid_board(
+/// Classifies all cells of a detected grid according to `style`, returning the board,
+/// final trimmed grid, and row-major per-cell confidence estimates.
+pub fn classify_grid_board_with_confidence(
     rgb: &RgbImage,
     grid: &Grid,
     style: BoardStyle,
-) -> Result<(Board, Grid), MineScribeError> {
+) -> Result<(Board, Grid, Vec<CellEstimate>), MineScribeError> {
     let (row_start, row_end, col_start, col_end) = match style {
         BoardStyle::ClassicLight | BoardStyle::ClassicDark => {
             let dark_mode = style == BoardStyle::ClassicDark;
@@ -750,18 +775,18 @@ pub fn classify_grid_board(
             (*grid, row_start, col_start, row_end, col_end)
         };
 
-    let mut cells = Vec::with_capacity((r_lim - r_off) * (c_lim - c_off));
+    let mut estimates = Vec::with_capacity((r_lim - r_off) * (c_lim - c_off));
     for row in r_off..r_lim {
         for col in c_off..c_lim {
-            let cell = match style {
+            let estimate = match style {
                 BoardStyle::ClassicLight => {
                     classify_classic_cell(rgb, &sample_grid, row, col, false)
                 }
                 BoardStyle::ClassicDark => classify_classic_cell(rgb, &sample_grid, row, col, true),
                 BoardStyle::Google => classify_google_cell(rgb, &sample_grid, row, col),
-                BoardStyle::CleanOne => Cell::Unknown,
+                BoardStyle::CleanOne => CellEstimate::certain(Cell::Unknown),
             };
-            cells.push(cell);
+            estimates.push(estimate);
         }
     }
 
@@ -772,23 +797,24 @@ pub fn classify_grid_board(
     // (physically impossible on a Minesweeper board since every `8` needs 8 surrounding mines).
     if matches!(style, BoardStyle::ClassicLight | BoardStyle::ClassicDark) {
         while final_start < h
-            && cells[final_start * w..(final_start + 1) * w]
+            && estimates[final_start * w..(final_start + 1) * w]
                 .iter()
-                .all(|&c| c == Cell::Number(8))
+                .all(|e| e.cell == Cell::Number(8))
         {
             final_start += 1;
         }
         while h > final_start
-            && cells[(h - 1) * w..h * w]
+            && estimates[(h - 1) * w..h * w]
                 .iter()
-                .all(|&c| c == Cell::Number(8))
+                .all(|e| e.cell == Cell::Number(8))
         {
             h -= 1;
         }
     }
 
     let final_rows = h.saturating_sub(final_start);
-    let final_cells = cells[final_start * w..h * w].to_vec();
+    let final_estimates = estimates[final_start * w..h * w].to_vec();
+    let final_cells: Vec<Cell> = final_estimates.iter().map(|e| e.cell).collect();
     let final_grid = Grid {
         y0: sample_grid.row_y(r_off + final_start),
         cols: w,
@@ -796,6 +822,16 @@ pub fn classify_grid_board(
         ..sample_grid
     };
     let board = Board::new(w, final_rows, final_cells)?;
+    Ok((board, final_grid, final_estimates))
+}
+
+/// Classifies all cells of a detected grid according to `style`.
+pub fn classify_grid_board(
+    rgb: &RgbImage,
+    grid: &Grid,
+    style: BoardStyle,
+) -> Result<(Board, Grid), MineScribeError> {
+    let (board, final_grid, _) = classify_grid_board_with_confidence(rgb, grid, style)?;
     Ok((board, final_grid))
 }
 

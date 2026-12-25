@@ -1,6 +1,6 @@
 use image::RgbImage;
 
-use crate::board::{Board, Cell};
+use crate::board::{Board, Cell, CellEstimate};
 use crate::detect::grid::Grid;
 use crate::error::MineScribeError;
 
@@ -572,33 +572,39 @@ fn sample_glyph_8x12(
     out
 }
 
-fn classify_glyph(rgb: &RgbImage, comp: &Component, thresh: f64) -> Cell {
+fn classify_glyph(rgb: &RgbImage, comp: &Component, thresh: f64) -> CellEstimate {
     let aspect = comp.h() as f64 / comp.w() as f64;
     let sample = sample_glyph_8x12(rgb, comp, thresh);
-    match crate::detect::glyph::match_templates(
+    match crate::detect::glyph::match_templates_with_scores(
         &sample,
         aspect,
         &crate::detect::glyph::SANS_TEMPLATES,
     ) {
-        Some((cell, score, _)) if score >= 0.35 => cell,
-        _ => Cell::Unknown,
+        Some((cell, score, _, all_scores)) if score >= 0.35 => {
+            CellEstimate::from_scores(cell, &all_scores, 0.14, 0.03, 4)
+        }
+        _ => CellEstimate::certain(Cell::Unknown),
     }
 }
 
-/// Classifies all cells of a *Minesweeper - The Clean One* board.
+/// Classifies all cells of a *Minesweeper - The Clean One* board along with per-cell
+/// candidate confidence estimates.
 ///
 /// Per project convention:
-/// - Large colorful regions (orange, cyan, green, etc.) -> `Cell::Hidden` (`#`)
-/// - Neutral grey/slate regions (with or without flag icons) -> `Cell::Flagged` (`F`)
-/// - Near-black background with no glyph -> `Cell::Empty` (`.`)
+/// - Large colorful regions (orange, cyan, green, etc.) -> `Cell::Hidden` (`.`)
+/// - Neutral grey/slate regions (with or without flag icons) -> `Cell::Flagged` (`f`)
+/// - Near-black background with no glyph -> `Cell::Empty` (`0`)
 /// - Near-black background with monochrome digit -> `Cell::Number(1..=8)`
-pub fn classify_clean_one_board(rgb: &RgbImage, grid: &Grid) -> Result<Board, MineScribeError> {
+pub fn classify_clean_one_board_with_confidence(
+    rgb: &RgbImage,
+    grid: &Grid,
+) -> Result<(Board, Vec<CellEstimate>), MineScribeError> {
     let bg = estimate_dark_bg(rgb);
     let thresh = (luma(bg) + 95.0).min(185.0);
     let all_comps = find_glyph_components(rgb, luma(bg));
     let digits = filter_digit_components(&all_comps);
 
-    let mut cells = Vec::with_capacity(grid.rows * grid.cols);
+    let mut estimates = Vec::with_capacity(grid.rows * grid.cols);
     for row in 0..grid.rows {
         for col in 0..grid.cols {
             let cx = grid.col_x(col) + grid.cell_w * 0.5;
@@ -608,13 +614,13 @@ pub fn classify_clean_one_board(rgb: &RgbImage, grid: &Grid) -> Result<Board, Mi
             if let Some(comp) = digits.iter().find(|d| {
                 (d.cx() - cx).abs() < grid.cell_w * 0.35 && (d.cy() - cy).abs() < grid.cell_h * 0.35
             }) {
-                cells.push(classify_glyph(rgb, comp, thresh));
+                estimates.push(classify_glyph(rgb, comp, thresh));
                 continue;
             }
 
             let (x, y, w, h) = grid.cell_rect(row, col, 0.22);
             if w == 0 || h == 0 {
-                cells.push(Cell::Unknown);
+                estimates.push(CellEstimate::certain(Cell::Unknown));
                 continue;
             }
             let mut empty_n = 0usize;
@@ -633,16 +639,19 @@ pub fn classify_clean_one_board(rgb: &RgbImage, grid: &Grid) -> Result<Board, Mi
             }
             let total = (empty_n + hidden_n + flag_n + other_n) as f64;
             if total == 0.0 {
-                cells.push(Cell::Unknown);
+                estimates.push(CellEstimate::certain(Cell::Unknown));
             } else if hidden_n as f64 / total >= 0.45 {
-                cells.push(Cell::Hidden);
+                let p = (hidden_n as f64 / total).clamp(0.45, 0.99) as f32;
+                estimates.push(CellEstimate::single(Cell::Hidden, p));
             } else if flag_n as f64 / total >= 0.35 {
-                cells.push(Cell::Flagged);
+                let p = (flag_n as f64 / total).clamp(0.45, 0.98) as f32;
+                estimates.push(CellEstimate::single(Cell::Flagged, p));
             } else if empty_n as f64 / total >= 0.70 {
-                cells.push(Cell::Empty);
+                let p = (empty_n as f64 / total).clamp(0.70, 0.99) as f32;
+                estimates.push(CellEstimate::single(Cell::Empty, p));
             } else {
                 // Likely an overlapping UI button (e.g., floating controls in `clean_1.jpeg`).
-                cells.push(Cell::Unknown);
+                estimates.push(CellEstimate::certain(Cell::Unknown));
             }
         }
     }
@@ -656,7 +665,7 @@ pub fn classify_clean_one_board(rgb: &RgbImage, grid: &Grid) -> Result<Board, Mi
         let mut hidden = 0usize;
         let mut unknowns = 0usize;
         for col in 0..grid.cols {
-            match cells[row * grid.cols + col] {
+            match estimates[row * grid.cols + col].cell {
                 Cell::Number(_) => return false,
                 Cell::Hidden => hidden += 1,
                 Cell::Flagged => flags += 1,
@@ -674,8 +683,15 @@ pub fn classify_clean_one_board(rgb: &RgbImage, grid: &Grid) -> Result<Board, Mi
     }
 
     let trimmed_rows = row_end.saturating_sub(row_start);
-    let trimmed_cells = cells[row_start * grid.cols..row_end * grid.cols].to_vec();
-    Board::new(grid.cols, trimmed_rows, trimmed_cells)
+    let trimmed_estimates = estimates[row_start * grid.cols..row_end * grid.cols].to_vec();
+    let trimmed_cells: Vec<Cell> = trimmed_estimates.iter().map(|e| e.cell).collect();
+    let board = Board::new(grid.cols, trimmed_rows, trimmed_cells)?;
+    Ok((board, trimmed_estimates))
+}
+
+/// Classifies all cells of a *Minesweeper - The Clean One* board.
+pub fn classify_clean_one_board(rgb: &RgbImage, grid: &Grid) -> Result<Board, MineScribeError> {
+    Ok(classify_clean_one_board_with_confidence(rgb, grid)?.0)
 }
 
 #[cfg(test)]
@@ -749,8 +765,8 @@ mod tests {
 
         let (img3, comp3) = render(2);
         let (img5, comp5) = render(4);
-        assert_eq!(classify_glyph(&img3, &comp3, 100.0), Cell::Number(3));
-        assert_eq!(classify_glyph(&img5, &comp5, 100.0), Cell::Number(5));
+        assert_eq!(classify_glyph(&img3, &comp3, 100.0).cell, Cell::Number(3));
+        assert_eq!(classify_glyph(&img5, &comp5, 100.0).cell, Cell::Number(5));
     }
 
     #[test]

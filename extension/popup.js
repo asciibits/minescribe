@@ -226,30 +226,6 @@ document.addEventListener("paste", (e) => {
   }
 });
 
-function buildBoardBuilderUrl(baseUrl, parsed) {
-  const url = new URL(baseUrl);
-  url.searchParams.delete("ascii");
-
-  const rows = [];
-  if (parsed.mineCount != null) {
-    rows.push(`mines:${parsed.mineCount}`);
-  }
-  const { width, height, cells } = parsed;
-  for (let r = 0; r < height; r++) {
-    rows.push(cells.slice(r * width, (r + 1) * width));
-  }
-
-  // Keep `/`, `:`, and `?` unencoded in the query value per RFC 3986 for compactness.
-  const payload = rows
-    .map((seg) =>
-      encodeURIComponent(seg).replaceAll("%3A", ":").replaceAll("%3F", "?")
-    )
-    .join("/");
-  const sep = url.search ? "&" : "?";
-  url.search = `${url.search}${sep}ascii=${payload}`;
-  return url.toString();
-}
-
 function showBuilderStatus(msg, isError = false) {
   builderStatus.textContent = msg;
   builderStatus.style.color = isError ? "#fca5a5" : "#86efac";
@@ -270,15 +246,21 @@ async function loadBoardBuilderUrl() {
   builderUrlInput.value = boardBuilderBaseUrl;
 }
 
-builderBtn.addEventListener("click", () => {
-  if (!currentParsed) return;
+builderBtn.addEventListener("click", async () => {
+  if (!currentParsed?.confidenceBoard) return;
   clearError();
   try {
-    const url = buildBoardBuilderUrl(boardBuilderBaseUrl, currentParsed);
-    chrome.tabs.create({ url });
+    const res = await chrome.runtime.sendMessage({
+      type: "open-board-builder",
+      url: boardBuilderBaseUrl,
+      board: currentParsed.confidenceBoard,
+    });
+    if (!res?.ok) {
+      showError(res?.error || "Failed to open Board Builder.");
+    }
   } catch (err) {
     showError(
-      `Invalid Board Builder URL: ${err instanceof Error ? err.message : String(err)}`
+      `Failed to open Board Builder: ${err instanceof Error ? err.message : String(err)}`
     );
   }
 });

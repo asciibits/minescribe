@@ -238,10 +238,10 @@ fn tighten_to_segments(rgb: &RgbImage, panel: Rect) -> Option<Rect> {
     // Check for a solid bright-red outer frame (ignoring dim chroma-subsampled bleed)
     // and peel it before tightening to the interior 7-segment digits.
     let on_box = red_on_bbox(panel.x0, panel.y0, panel.x1, panel.y1)?;
-    let mut px0 = on_box.x0;
-    let mut py0 = on_box.y0;
-    let mut px1 = on_box.x1;
-    let mut py1 = on_box.y1;
+    let px0 = on_box.x0;
+    let py0 = on_box.y0;
+    let px1 = on_box.x1;
+    let py1 = on_box.y1;
 
     let row_red_frac = |y: u32, x0: u32, x1: u32| -> f64 {
         let w = (x1 - x0 + 1) as f64;
@@ -258,28 +258,55 @@ fn tighten_to_segments(rgb: &RgbImage, panel: Rect) -> Option<Rect> {
         cnt as f64 / h
     };
 
-    // Only peel an outer red frame when all four perimeter edges are solidly red
-    // (unframed LCD digits like `004` never fill all four edges of their bounding box).
-    let has_solid_red_frame = row_red_frac(py0, px0, px1) >= 0.90
-        && row_red_frac(py1, px0, px1) >= 0.90
-        && col_red_frac(px0, py0, py1) >= 0.90
-        && col_red_frac(px1, py0, py1) >= 0.90;
+    // Only peel an outer red frame when all four perimeter edges are continuously red
+    // AND enclose a dark padding moat before the digits (so tight all-round digits like
+    // `008` or `888` are never mistaken for a frame border).
+    let has_solid_red_frame = row_red_frac(py0, px0, px1) >= 0.96
+        && row_red_frac(py1, px0, px1) >= 0.96
+        && col_red_frac(px0, py0, py1) >= 0.96
+        && col_red_frac(px1, py0, py1) >= 0.96;
     let rect = if has_solid_red_frame {
-        while py0 < py1 && row_red_frac(py0, px0, px1) >= 0.85 {
-            py0 += 1;
+        let mut t = py0;
+        let mut b = py1;
+        let mut l = px0;
+        let mut r = px1;
+        while t < b && row_red_frac(t, l, r) >= 0.85 {
+            t += 1;
         }
-        while py1 > py0 && row_red_frac(py1, px0, px1) >= 0.85 {
-            py1 -= 1;
+        while b > t && row_red_frac(b, l, r) >= 0.85 {
+            b -= 1;
         }
-        while px0 < px1 && col_red_frac(px0, py0, py1) >= 0.85 {
-            px0 += 1;
+        while l < r && col_red_frac(l, t, b) >= 0.85 {
+            l += 1;
         }
-        while px1 > px0 && col_red_frac(px1, py0, py1) >= 0.85 {
-            px1 -= 1;
+        while r > l && col_red_frac(r, t, b) >= 0.85 {
+            r -= 1;
         }
-        // Use bright-red pixels inside a peeled frame so a stray dim anti-aliased corner
-        // pixel from the frame border cannot shift the 3-digit slot split.
-        red_on_bbox(px0, py0, px1, py1)?
+        let has_inner_moat = t < b
+            && l < r
+            && row_red_frac(t, l, r) < 0.30
+            && row_red_frac(b, l, r) < 0.30
+            && col_red_frac(l, t, b) < 0.30
+            && col_red_frac(r, t, b) < 0.30;
+        if has_inner_moat {
+            // Advance past the dark padding moat (skipping isolated anti-aliased frame
+            // bleed pixels) while keeping dim OFF segments so leading `1`s preserve width.
+            while t < b && row_red_frac(t, l, r) < 0.05 {
+                t += 1;
+            }
+            while b > t && row_red_frac(b, l, r) < 0.05 {
+                b -= 1;
+            }
+            while l < r && col_red_frac(l, t, b) < 0.05 {
+                l += 1;
+            }
+            while r > l && col_red_frac(r, t, b) < 0.05 {
+                r -= 1;
+            }
+            red_bbox(l, t, r, b)?
+        } else {
+            red_bbox(panel.x0, panel.y0, panel.x1, panel.y1)?
+        }
     } else {
         red_bbox(panel.x0, panel.y0, panel.x1, panel.y1)?
     };
@@ -703,6 +730,211 @@ mod tests {
                 y1: h - 1,
             };
             assert_eq!(decode_7seg_digit(&img, slot, true), Some(expected));
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_7seg_panel(
+        text: &str,
+        digit_w: u32,
+        digit_h: u32,
+        gap: u32,
+        pad: u32,
+        stroke: u32,
+        bg: Rgb<u8>,
+        on: Rgb<u8>,
+        off: Option<Rgb<u8>>,
+        red_frame: Option<u32>,
+    ) -> RgbImage {
+        let chars: Vec<char> = text.chars().collect();
+        let frame = red_frame.unwrap_or(0);
+        let inner_w = chars.len() as u32 * digit_w + (chars.len() as u32 - 1) * gap + pad * 2;
+        let inner_h = digit_h + pad * 2;
+        let total_w = inner_w + frame * 2;
+        let total_h = inner_h + frame * 2;
+        let canvas_w = total_w + 80;
+        let canvas_h = total_h + 100;
+        let ox = 10u32;
+        let oy = 10u32;
+
+        let mut img = RgbImage::from_pixel(canvas_w, canvas_h, Rgb([192, 192, 192]));
+        for y in oy..oy + total_h {
+            for x in ox..ox + total_w {
+                let in_frame = x < ox + frame
+                    || x >= ox + total_w - frame
+                    || y < oy + frame
+                    || y >= oy + total_h - frame;
+                img.put_pixel(x, y, if in_frame { on } else { bg });
+            }
+        }
+
+        let draw_rect = |img: &mut RgbImage, x0: u32, y0: u32, x1: u32, y1: u32, c: Rgb<u8>| {
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    img.put_pixel(x, y, c);
+                }
+            }
+        };
+
+        for (idx, ch) in chars.into_iter().enumerate() {
+            let pat = SEG_PATTERNS
+                .iter()
+                .find(|&&(c, _)| c == ch)
+                .expect("valid 7seg char")
+                .1;
+            let dx = ox + frame + pad + idx as u32 * (digit_w + gap);
+            let dy = oy + frame + pad;
+            let mid_y = dy + (digit_h - stroke) / 2;
+
+            let segs = [
+                (dx + stroke, dy, dx + digit_w - stroke, dy + stroke), // a
+                (dx + digit_w - stroke, dy + stroke, dx + digit_w, mid_y), // b
+                (
+                    dx + digit_w - stroke,
+                    mid_y + stroke,
+                    dx + digit_w,
+                    dy + digit_h - stroke,
+                ), // c
+                (
+                    dx + stroke,
+                    dy + digit_h - stroke,
+                    dx + digit_w - stroke,
+                    dy + digit_h,
+                ), // d
+                (dx, mid_y + stroke, dx + stroke, dy + digit_h - stroke), // e
+                (dx, dy + stroke, dx + stroke, mid_y),                 // f
+                (dx + stroke, mid_y, dx + digit_w - stroke, mid_y + stroke), // g
+            ];
+
+            for (seg_idx, &(x0, y0, x1, y1)) in segs.iter().enumerate() {
+                if pat[seg_idx] {
+                    draw_rect(&mut img, x0, y0, x1, y1, on);
+                } else if let Some(off_color) = off {
+                    draw_rect(&mut img, x0, y0, x1, y1, off_color);
+                }
+            }
+        }
+        img
+    }
+
+    fn dummy_grid_below(y0: f64, width: u32) -> Grid {
+        Grid {
+            x0: 10.0,
+            y0,
+            cell_w: 20.0,
+            cell_h: 20.0,
+            cols: ((width.saturating_sub(20)) / 20).max(8) as usize,
+            rows: 8,
+            line_contrast: 4.0,
+        }
+    }
+
+    #[test]
+    fn decodes_all_000_through_999_unframed_with_dim_off_segments() {
+        let bg = Rgb([0, 0, 0]);
+        let on = Rgb([255, 16, 16]);
+        let off = Rgb([96, 12, 12]);
+        for n in 0..=999 {
+            let text = format!("{n:03}");
+            let img = render_7seg_panel(&text, 16, 28, 3, 2, 3, bg, on, Some(off), None);
+            let grid = dummy_grid_below(50.0, img.width());
+            assert_eq!(
+                parse_classic_mine_count(&img, &grid),
+                Some(n),
+                "failed to decode unframed {text}"
+            );
+        }
+    }
+
+    #[test]
+    fn decodes_tight_unframed_008_and_888_without_frame_peeling() {
+        // Thick strokes, 1px gaps, bright red + dim off segments (matches mso_light_full.webp).
+        let bg = Rgb([5, 0, 0]);
+        let on = Rgb([235, 18, 24]);
+        let off = Rgb([95, 15, 15]);
+        for (n, text) in [(8, "008"), (88, "088"), (888, "888"), (0, "000")] {
+            let img = render_7seg_panel(text, 16, 28, 1, 1, 4, bg, on, Some(off), None);
+            let grid = dummy_grid_below(48.0, img.width());
+            assert_eq!(
+                parse_classic_mine_count(&img, &grid),
+                Some(n),
+                "tight unframed {text} must not be peeled as a red frame"
+            );
+        }
+    }
+
+    #[test]
+    fn decodes_framed_red_border_counters_with_dark_gray_bg() {
+        // Solid red outer frame enclosing a dark gray moat (matches random_dark_1 / random_dark_2).
+        let bg = Rgb([34, 34, 34]);
+        let on = Rgb([240, 20, 20]);
+        let off = Rgb([72, 22, 22]);
+        for n in [0, 1, 3, 8, 10, 18, 42, 99, 123, 456, 789, 888, 999] {
+            let text = format!("{n:03}");
+            let img = render_7seg_panel(&text, 18, 32, 4, 6, 3, bg, on, Some(off), Some(3));
+            let grid = dummy_grid_below(70.0, img.width());
+            assert_eq!(
+                parse_classic_mine_count(&img, &grid),
+                Some(n),
+                "failed to decode framed {text}"
+            );
+        }
+    }
+
+    #[test]
+    fn decodes_negative_7seg_counters() {
+        let bg = Rgb([0, 0, 0]);
+        let on = Rgb([255, 0, 0]);
+        let off = Rgb([85, 8, 8]);
+        for n in [1, 5, 9, 10, 42, 99] {
+            let text = format!("-{n:02}");
+            let img = render_7seg_panel(&text, 16, 28, 3, 2, 3, bg, on, Some(off), None);
+            let grid = dummy_grid_below(50.0, img.width());
+            assert_eq!(
+                parse_classic_mine_count(&img, &grid),
+                Some(-n),
+                "failed to decode negative {text}"
+            );
+        }
+    }
+
+    #[test]
+    fn classifies_white_sans_header_digits_0_through_9() {
+        use crate::detect::glyph::{
+            SANS_NINE_TEMPLATE, SANS_TEMPLATES, SANS_ZERO_TEMPLATE, T_LEN, TH, TW,
+        };
+        let render = |tmpl: &[f32; T_LEN]| -> RgbImage {
+            let scale = 3u32;
+            RgbImage::from_fn(TW as u32 * scale, TH as u32 * scale, |x, y| {
+                let tx = (x / scale) as usize;
+                let ty = (y / scale) as usize;
+                if tmpl[ty * TW + tx] > 0.5 {
+                    Rgb([245, 245, 245])
+                } else {
+                    Rgb([20, 20, 20])
+                }
+            })
+        };
+
+        let mut cases: Vec<(char, &[f32; T_LEN])> = vec![('0', &SANS_ZERO_TEMPLATE)];
+        for (idx, (_, tmpl)) in SANS_TEMPLATES.iter().enumerate() {
+            cases.push(((b'1' + idx as u8) as char, tmpl));
+        }
+        cases.push(('9', &SANS_NINE_TEMPLATE));
+
+        for (expected, tmpl) in cases {
+            let img = render(tmpl);
+            let rect = Rect {
+                x0: 0,
+                y0: 0,
+                x1: img.width() - 1,
+                y1: img.height() - 1,
+            };
+            assert_eq!(
+                classify_white_digit(&img, rect),
+                Some(expected),
+                "white header digit mismatch for {expected}"
+            );
         }
     }
 }

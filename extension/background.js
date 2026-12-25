@@ -1,8 +1,11 @@
 // Manifest V3 background service worker owning the single minescribe-wasm instance.
 import initWasm, {
-  parse_image_bytes,
+  parse_image_bytes_confidence_json,
   probe_image_bytes,
 } from "./pkg/minescribe_wasm.js";
+
+const PENDING_IMPORTS_KEY = "pendingBoardImports";
+const PENDING_IMPORT_TTL_MS = 60_000;
 
 const tabDetections = new Map();
 let wasmReadyPromise = null;
@@ -62,19 +65,6 @@ async function dataUrlToBytes(dataUrl, cropRect) {
   return new Uint8Array(await croppedBlob.arrayBuffer());
 }
 
-function serializeParsed(parsed) {
-  const out = {
-    width: parsed.width,
-    height: parsed.height,
-    style: parsed.style,
-    mineCount: parsed.mine_count ?? null,
-    ascii: parsed.ascii,
-    cells: parsed.cells,
-  };
-  parsed.free();
-  return out;
-}
-
 function serializeProbe(probe) {
   const out = {
     found: probe.found,
@@ -89,8 +79,76 @@ function serializeProbe(probe) {
 
 async function parseBytes(bytes) {
   await ensureWasm();
-  const parsed = parse_image_bytes(bytes);
-  return serializeParsed(parsed);
+  const board = JSON.parse(parse_image_bytes_confidence_json(bytes));
+  const cells = board.cells.map((c) => c.cell).join("");
+  const rows = [];
+  if (board.mine_count != null) rows.push(`mines: ${board.mine_count}`);
+  for (let r = 0; r < board.height; r++) {
+    rows.push(cells.slice(r * board.width, (r + 1) * board.width));
+  }
+  return {
+    width: board.width,
+    height: board.height,
+    style: board.style,
+    mineCount: board.mine_count ?? null,
+    ascii: rows.join("\n"),
+    cells,
+    confidenceBoard: board,
+  };
+}
+
+async function loadPendingImports() {
+  const stored = await chrome.storage.session.get([PENDING_IMPORTS_KEY]);
+  const map = stored?.[PENDING_IMPORTS_KEY] || {};
+  const now = Date.now();
+  let pruned = false;
+  for (const [key, entry] of Object.entries(map)) {
+    if (!entry || now - entry.createdAt > PENDING_IMPORT_TTL_MS) {
+      delete map[key];
+      pruned = true;
+    }
+  }
+  if (pruned) {
+    await chrome.storage.session.set({ [PENDING_IMPORTS_KEY]: map });
+  }
+  return map;
+}
+
+async function queueBoardBuilderImport(url, board) {
+  const target = new URL(url);
+  if (target.protocol !== "https:" && target.protocol !== "http:") {
+    throw new Error("Board Builder URL must use http:// or https://");
+  }
+  const tab = await chrome.tabs.create({ url: target.toString() });
+  if (tab?.id == null) {
+    throw new Error("Failed to open Board Builder tab.");
+  }
+  const map = await loadPendingImports();
+  map[String(tab.id)] = {
+    origin: target.origin,
+    createdAt: Date.now(),
+    board,
+  };
+  await chrome.storage.session.set({ [PENDING_IMPORTS_KEY]: map });
+  return { tabId: tab.id };
+}
+
+async function consumePendingImport(tabId, senderOrigin) {
+  const map = await loadPendingImports();
+  const key = String(tabId);
+  const entry = map[key];
+  if (!entry) return null;
+  if (senderOrigin && entry.origin && senderOrigin !== entry.origin) {
+    return null;
+  }
+  delete map[key];
+  await chrome.storage.session.set({ [PENDING_IMPORTS_KEY]: map });
+  return {
+    type: "minescribe:import",
+    version: 1,
+    source: "minescribe",
+    board: entry.board,
+  };
 }
 
 async function probeBytes(bytes) {
@@ -157,8 +215,14 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   }
 });
 
-chrome.tabs.onRemoved.addListener((tabId) => {
+chrome.tabs.onRemoved.addListener(async (tabId) => {
   tabDetections.delete(tabId);
+  const map = await loadPendingImports();
+  const key = String(tabId);
+  if (key in map) {
+    delete map[key];
+    await chrome.storage.session.set({ [PENDING_IMPORTS_KEY]: map });
+  }
 });
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
@@ -201,6 +265,31 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           error: err instanceof Error ? err.message : String(err),
         })
       );
+    return true;
+  }
+
+  if (msg?.type === "open-board-builder") {
+    queueBoardBuilderImport(msg.url, msg.board)
+      .then((res) => sendResponse({ ok: true, ...res }))
+      .catch((err) =>
+        sendResponse({
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+        })
+      );
+    return true;
+  }
+
+  if (msg?.type === "board-builder-ready" && sender.tab?.id != null) {
+    let senderOrigin = null;
+    try {
+      senderOrigin = sender.url ? new URL(sender.url).origin : null;
+    } catch (_err) {
+      senderOrigin = null;
+    }
+    consumePendingImport(sender.tab.id, senderOrigin)
+      .then((payload) => sendResponse(payload))
+      .catch(() => sendResponse(null));
     return true;
   }
 

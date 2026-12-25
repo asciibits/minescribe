@@ -148,6 +148,15 @@ pub fn parse_image_bytes(bytes: &[u8]) -> Result<ParsedBoard, JsValue> {
     })
 }
 
+/// Decodes raw image bytes (PNG, JPEG, or WebP) and returns a JSON string containing
+/// board metadata and per-cell candidate confidence distributions (`candidates` + `other`).
+#[wasm_bindgen]
+pub fn parse_image_bytes_confidence_json(bytes: &[u8]) -> Result<String, JsValue> {
+    let result = minescribe_core::parse_image_bytes_with_confidence(bytes)
+        .map_err(|err| JsValue::from_str(&err.to_string()))?;
+    Ok(result.to_json())
+}
+
 /// Decodes raw image bytes (PNG, JPEG, or WebP), detects a Minesweeper board,
 /// and returns its ASCII representation using default options.
 #[wasm_bindgen]

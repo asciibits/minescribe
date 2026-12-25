@@ -683,4 +683,58 @@ mod tests {
         assert_eq!(max_near(&profile, -100.0, 5), (0, 1.0));
         assert_eq!(max_near(&[], 0.0, 2), (0, 0.0));
     }
+
+    #[test]
+    fn finds_grid_with_centered_digits_without_drift_or_subharmonic() {
+        // Synthetic dark-mode board with strong centered vertical & horizontal strokes
+        // inside every cell (guards against random_dark_1 drift and half-cell sub-harmonics).
+        let cell = 44u32;
+        let cols = 10u32;
+        let rows = 12u32;
+        let pad = 22u32;
+        let img = RgbImage::from_fn(cols * cell + pad * 2, rows * cell + pad * 2, |x, y| {
+            if x < pad || x >= pad + cols * cell || y < pad || y >= pad + rows * cell {
+                return Rgb([26, 28, 30]);
+            }
+            let lx = (x - pad) % cell;
+            let ly = (y - pad) % cell;
+            if lx == 0 || ly == 0 || lx == cell - 1 || ly == cell - 1 {
+                Rgb([96, 98, 104])
+            } else if (lx >= cell / 2 - 2 && lx <= cell / 2 + 2 && ly > 9 && ly < cell - 9)
+                || (ly >= cell / 2 - 2 && ly <= cell / 2 + 2 && lx > 11 && lx < cell - 11)
+            {
+                Rgb([130, 190, 255])
+            } else {
+                Rgb([46, 48, 52])
+            }
+        });
+
+        let grid = find_grid_by_edges(&img).expect("detect dark grid with digits");
+        assert_eq!((grid.cols, grid.rows), (cols as usize, rows as usize));
+        assert!((grid.cell_w - cell as f64).abs() < 0.75);
+        assert!((grid.cell_h - cell as f64).abs() < 0.75);
+    }
+
+    #[test]
+    fn finds_full_bleed_grid_touching_all_image_edges() {
+        let cell = 30u32;
+        let cols = 12u32;
+        let rows = 10u32;
+        let img = RgbImage::from_fn(cols * cell, rows * cell, |x, y| {
+            let lx = x % cell;
+            let ly = y % cell;
+            if lx == 0 || ly == 0 || lx == cell - 1 || ly == cell - 1 {
+                Rgb([70, 74, 80])
+            } else if lx == 1 || ly == 1 {
+                Rgb([155, 160, 168])
+            } else {
+                Rgb([52, 54, 58])
+            }
+        });
+
+        let grid = find_grid_by_edges(&img).expect("detect full-bleed grid");
+        assert_eq!((grid.cols, grid.rows), (cols as usize, rows as usize));
+        assert!((grid.cell_w - cell as f64).abs() < 0.75);
+        assert!((grid.cell_h - cell as f64).abs() < 0.75);
+    }
 }
